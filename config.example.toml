@@ -1,0 +1,79 @@
+# ezharness settings — copy to ~/.ezharness/config.toml and remove the # in
+# front of what you want to change. A commented value is the default, or an example.
+#
+# Environment variables and .env files win over this file. Your API key and
+# EZHARNESS_WEB_ACCESS_KEY stay in ~/.ezharness/.env.
+# ezharness doesn't start if something here isn't right.
+
+[model]
+#name = "gpt-5"
+#provider = "openai"
+#base_url = "https://api.openai.com/v1"
+# Context window, and the share of it at which older turns are summarized.
+# Leave context out on an ezllm gateway: it uses the one ezllm has for the model.
+#context = "200k"
+#compact_at = "90%"
+#reasoning_effort = "medium"
+# Cap on reply tokens (unset = endpoint default for openai; 64000 for anthropic,
+# 16000 with a turn budget).
+#max_output_tokens = 16000
+#turn_budget_tokens = 50000
+# Estimated input and output tokens for each run of a scheduled job.
+#job_budget_tokens = 150000
+# Tool rounds per turn before the agent must wrap up.
+#max_steps = 200
+# Seconds the model may stay silent.
+#timeout_secs = 600
+# Set these to false if your endpoint rejects them.
+#prompt_cache = true
+#stream_usage = true
+
+[agent]
+# The model for auto mode's safety check, if it's not the same one as the chat.
+#checker_model = "gpt-5-mini"
+# false removes the shell tool.
+#run_commands = true
+# false removes web_fetch.
+#web = true
+# true lets file tools read .env, keys, …
+#read_secrets = false
+# After a turn with this many tool calls, the agent is asked whether a skill
+# should keep what it learned. 0 turns that off.
+#look_back_after = 20
+
+[sandbox]
+# auto, bwrap, landlock or off.
+#backend = "auto"
+# Folders outside the workspace that the agent may read and change.
+#folders = ["~/projects"]
+# false cuts network access for commands (bwrap).
+#net = true
+# Sites that commands may use without asking you. "*" is every site.
+#sites = ["github.com", "*.githubusercontent.com"]
+# true lets the agent ask to run a command outside the sandbox, like Docker.
+#outside = false
+
+[memory]
+# What learns facts from your conversations: local (a model on this computer, if
+# you installed one) or chat (your chat model, with a short request per turn).
+#learn = "local"
+
+[terminal]
+#show_thinking = true
+#mouse = true
+# "256" forces the xterm-256 palette.
+#color = "256"
+
+[gateway]
+# Who may talk to the agent (required for `ezharness gateway`).
+#allow = ["@you:example.org"]
+# card or thread.
+#steps = "card"
+# A connector program, or plugin:NAME (default: ezharness-matrix).
+#connector = ""
+
+[matrix]
+#allow_unencrypted = false
+#require_verified = false
+#trust_reactions = false
+#log = "warn"

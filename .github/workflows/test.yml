@@ -1,0 +1,79 @@
+# The checks from DEVELOPER.md § Test. Runs on pull requests, and through
+# publish.yml before anything is published.
+#
+# TMPDIR sits outside /tmp: bubblewrap mounts its own /tmp, and the sandbox
+# tests skip their bubblewrap cases when the workspace is under it.
+name: test
+
+on:
+  pull_request:
+    branches: [development, master]
+  workflow_call:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    env:
+      CARGO_TERM_COLOR: always
+    steps:
+      - name: 🧾 Checkout source
+        uses: actions/checkout@v5
+
+      - name: 🦀 Rust
+        run: |
+          rustup toolchain install stable --profile minimal
+          rustup default stable
+
+      - name: 🧪 Cargo tests
+        run: cargo test --locked --workspace
+
+  test:
+    runs-on: ubuntu-24.04
+    env:
+      CARGO_TERM_COLOR: always
+    steps:
+      - name: 🧾 Checkout source
+        uses: actions/checkout@v5
+
+      - name: 🦀 Rust
+        id: rust
+        run: |
+          rustup toolchain install stable --profile minimal --component clippy
+          rustup default stable
+          cargo --version
+          echo "version=$(rustc --version | cut -d' ' -f2)" >> "$GITHUB_OUTPUT"
+
+      - name: 📦 Cargo cache
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          # No older one instead: what it holds from another Rust or other versions only takes up the disk.
+          key: cargo-test-2-${{ runner.os }}-${{ steps.rust.outputs.version }}-${{ hashFiles('Cargo.lock') }}
+
+      - name: 🧱 Sandbox and test tools
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends bubblewrap ghostscript gnupg
+
+      - name: 🧹 Clippy
+        run: cargo clippy --locked --workspace --all-targets -- -D warnings
+
+      - name: 🧪 Cargo tests
+        run: |
+          mkdir -p "$HOME/ezharness-tests"
+          TMPDIR="$HOME/ezharness-tests" cargo test --locked --workspace
+
+      - name: 🐍 Python checks
+        run: |
+          # Like the tests did it: alone, it would build every library again, and fill the disk.
+          cargo build --locked --workspace --bins
+          python3 -B plugins/test.py
+          python3 -B tests/test_install.py
+          python3 -B tests/test_backup.py
+          python3 -B tests/test_web.py
+          python3 -B bench/skill_eval.py --self-test

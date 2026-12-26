@@ -1,0 +1,6 @@
+{
+  "name": "kokoro",
+  "version": "1.0",
+  "description": "Read answers aloud locally with Kokoro, kept loaded (a voice folder, and a Python environment folder)",
+  "speaker": {"run": "speak.py", "warm": true}
+}

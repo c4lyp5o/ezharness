@@ -1,0 +1,11 @@
+{
+  "private": true,
+  "description": "Builds the browser interface's stylesheet. ezharness itself needs no Node.",
+  "scripts": {
+    "build": "sh build.sh"
+  },
+  "devDependencies": {
+    "@tailwindcss/cli": "^4",
+    "tailwindcss": "^4"
+  }
+}

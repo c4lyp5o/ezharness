@@ -1,0 +1,21 @@
+{
+  "name": "weather",
+  "version": "1.0",
+  "description": "Weather forecasts from Open-Meteo",
+  "tools": [
+    {
+      "name": "forecast",
+      "description": "The weather in a place: now, the next 24 hours, and up to 7 days",
+      "run": "weather.py",
+      "input": {
+        "type": "object",
+        "properties": {
+          "place": {"type": "string", "description": "A town, like Ipoh or Springfield, Illinois. Leave it out for where the user lives"},
+          "days": {"type": "integer", "description": "How many days, 1-7 (default 3)"}
+        }
+      },
+      "access": "network",
+      "timeout": 40
+    }
+  ]
+}

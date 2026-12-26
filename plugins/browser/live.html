@@ -1,0 +1,367 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="dark light">
+<title>Live browser · ezharness</title>
+<style>
+:root{--bg:#131316;--surface:#18181b;--raised:#212024;--line:#26252a;--strong:#38373d;--ink:#f2f2f3;--dim:#c2c2c6;--mute:#8b8c93;--accent:#f2b84b;--accent-ink:#1d1503;--ok:#4fb08e;--bad:#ec6a80;--bad-dim:#2e1a20;color-scheme:dark}
+:root[data-theme=light]{--bg:#f6f6f4;--surface:#fff;--raised:#f1f1ef;--line:#e7e6e2;--strong:#d4d3ce;--ink:#141414;--dim:#3d3f44;--mute:#64676d;--accent:#9a6208;--accent-ink:#fff;--ok:#217a4f;--bad:#c0262d;--bad-dim:#fdebe8;color-scheme:light}
+*{box-sizing:border-box;min-width:0}
+[hidden]{display:none!important}
+body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.5 "Public Sans",system-ui,-apple-system,"Segoe UI",sans-serif}
+h1,h2,p,ul{margin:0;padding:0}
+h2{font-size:14px;font-weight:600}
+button,input,select{font:inherit;color:inherit}
+button{min-height:44px;padding:0 16px;border:1px solid var(--strong);border-radius:6px;background:var(--raised);font-weight:600;cursor:pointer}
+button:hover{border-color:var(--mute)}
+button.main{background:var(--accent);border-color:var(--accent);color:var(--accent-ink)}
+button.bad{background:var(--bad-dim);border-color:var(--bad);color:var(--bad)}
+button.icon{width:44px;padding:0;flex:none}
+button:disabled{opacity:.45;cursor:default}
+:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+input:not([type=checkbox]),select{width:100%;height:44px;padding:0 12px;border:1px solid var(--strong);border-radius:6px;background:var(--bg);font-size:16px}
+header{display:flex;align-items:center;gap:12px;height:56px;padding:0 max(16px,env(safe-area-inset-left));border-bottom:1px solid var(--line);background:var(--surface)}
+.mark{display:grid;place-items:center;width:32px;height:32px;border-radius:6px;background:var(--raised);color:var(--accent);font:700 13px ui-monospace,monospace;flex:none}
+header h1{font-size:15px;font-weight:700}
+header h1 span{color:var(--mute);font-weight:400;margin-left:8px}
+#theme{margin-left:auto;border-color:transparent;background:none;color:var(--mute)}
+main{display:grid;grid-template-columns:minmax(0,1fr) 300px;gap:20px;max-width:1640px;margin:auto;padding:20px max(16px,env(safe-area-inset-right)) 32px max(16px,env(safe-area-inset-left))}
+.view{display:grid;gap:12px;align-content:start}
+.bar{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+#who{display:flex;align-items:center;gap:8px;font-weight:600;margin-right:auto}
+#who::before{content:"";width:9px;height:9px;border-radius:50%;background:var(--mute);flex:none}
+#who[data-s=agent]::before{background:var(--ok)}#who[data-s=user]::before{background:var(--accent)}#who[data-s=stop]::before{background:var(--bad)}
+.window{border:1px solid var(--line);border-radius:8px;overflow:hidden;background:var(--surface)}
+.window.mine{border-color:var(--accent)}
+#tabs{display:flex;gap:4px;padding:6px 6px 0;overflow-x:auto}
+#tabs div{display:flex;flex:0 1 220px;min-width:110px;border-radius:6px 6px 0 0;background:var(--bg);color:var(--mute)}
+#tabs div.on{background:var(--raised);color:var(--ink)}
+#tabs button{flex:1;min-height:36px;padding:0 12px;border:0;background:none;font-weight:500;font-size:13px;text-align:left;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+#tabs button.shut{flex:0 0 36px;padding:0;text-align:center}
+#where{display:flex;gap:6px;padding:6px;border-bottom:1px solid var(--line);background:var(--raised)}
+#where input:read-only{border-color:transparent;color:var(--dim)}
+.page{position:relative;aspect-ratio:1280/800;background:var(--bg)}
+canvas{display:block;width:100%;height:100%;outline-offset:-2px;-webkit-user-select:none;user-select:none}
+.mine canvas{touch-action:pinch-zoom;cursor:default}
+#empty{position:absolute;inset:0;display:grid;place-content:center;gap:4px;padding:24px;text-align:center;color:var(--mute);background:var(--bg)}
+#empty b{color:var(--ink);font-size:17px;font-weight:600}
+.card{display:grid;gap:12px;padding:16px;border:1px solid var(--accent);border-radius:8px;background:var(--surface)}
+.card small{color:var(--accent);font-size:13px;font-weight:600}
+.card b{font-size:18px;overflow-wrap:anywhere}
+.card p{color:var(--dim)}
+.card .bar button{flex:1 1 140px}
+aside{display:grid;gap:24px;align-content:start}
+aside section{display:grid;gap:10px}
+#log{list-style:none;display:grid;max-height:340px;overflow-y:auto}
+#log li{display:flex;justify-content:space-between;gap:12px;padding:8px 0;border-bottom:1px solid var(--line);font-size:14px;color:var(--dim);overflow-wrap:anywhere}
+#log time{color:var(--mute);font-size:13px;flex:none}
+.switch{display:grid;grid-template-columns:1fr auto;gap:2px 12px;align-items:center;padding:8px 0;cursor:pointer}
+.switch span{font-weight:600}
+.switch small,.hint{grid-column:1;color:var(--mute);font-size:13px}
+.switch input{appearance:none;grid-row:1/3;grid-column:2;width:44px;height:26px;margin:0;border-radius:13px;background:var(--strong);position:relative;cursor:pointer}
+.switch input::after{content:"";position:absolute;left:3px;top:3px;width:20px;height:20px;border-radius:50%;background:#fff;transition:left .14s}
+.switch input:checked{background:var(--ok)}.switch input:checked::after{left:21px}
+#say{position:fixed;left:50%;bottom:20px;transform:translateX(-50%);max-width:calc(100vw - 32px);padding:12px 16px;border:1px solid var(--strong);border-radius:8px;background:var(--raised);z-index:9}
+#enter{max-width:420px;margin:12vh auto;padding:0 16px;display:grid;gap:14px}
+#enter h2{font-size:26px;line-height:1.15}
+#enter p{color:var(--dim)}
+@media(max-width:900px){main{grid-template-columns:minmax(0,1fr);padding-top:12px}.view>.bar button{flex:1 1 0}#who{flex:1 0 100%}}
+@media(pointer:coarse){.keys{display:none}}
+@media(prefers-reduced-motion:reduce){*{transition:none!important}}
+</style>
+</head>
+<body>
+<header>
+  <span class="mark" aria-hidden="true">›_</span>
+  <h1>ezharness<span>Live browser</span></h1>
+  <button type="button" class="icon" id="theme" aria-label="Light theme" aria-pressed="false">◐</button>
+</header>
+
+<form id="enter" hidden>
+  <h2>Paste your key</h2>
+  <p>It's the part after # in the link that <code>browser.py live</code> printed.</p>
+  <input id="key" type="password" aria-label="Key" autocomplete="off" required>
+  <button class="main">Open</button>
+</form>
+
+<main id="all" hidden>
+  <div class="view">
+    <div id="question" class="card" role="alertdialog" aria-labelledby="q-what" hidden>
+      <small>Your agent asks</small>
+      <b id="q-what"></b>
+      <p id="q-site"></p>
+      <div class="bar"><button type="button" class="main" id="q-yes">Yes, do it</button><button type="button" id="q-no">No</button></div>
+    </div>
+    <form id="dialog" class="card" role="alertdialog" aria-labelledby="d-text" hidden>
+      <small>The page asks</small>
+      <b id="d-text"></b>
+      <input id="d-in" aria-label="Your answer" autocomplete="off">
+      <div class="bar"><button class="main">OK</button><button type="button" id="d-no">Cancel</button></div>
+    </form>
+    <div class="bar">
+      <span id="who" role="status"></span>
+      <button type="button" class="main" id="take">Take over</button>
+      <button type="button" class="main" id="give" hidden>Give back</button>
+      <button type="button" class="bad" id="stop">Stop</button>
+      <button type="button" class="main" id="allow" hidden>Allow again</button>
+    </div>
+    <div class="window" id="window">
+      <div id="tabs"></div>
+      <form id="where">
+        <button type="button" class="icon mine-only" data-go="back" aria-label="Back">←</button>
+        <button type="button" class="icon mine-only" data-go="forward" aria-label="Forward">→</button>
+        <button type="button" class="icon mine-only" data-go="reload" aria-label="Reload">↻</button>
+        <input id="url" aria-label="Address" readonly inputmode="url" autocapitalize="off" autocomplete="off" spellcheck="false">
+      </form>
+      <div class="page">
+        <canvas id="page" width="1280" height="800" role="img" aria-label="The page in the browser"></canvas>
+        <div id="empty"><b id="e-title"></b><span id="e-text"></span></div>
+      </div>
+    </div>
+    <form id="typing" class="bar" hidden>
+      <input id="text" aria-label="Text to type" placeholder="Type here" autocomplete="off" autocapitalize="off">
+      <button class="main">Type</button><button type="button" id="t-enter">Enter</button><button type="button" id="t-clear">Clear</button>
+    </form>
+    <select id="choice" aria-label="Choose" hidden></select>
+    <p class="hint" id="help" hidden>Click, scroll and type in the page. Your agent can't see it until you give it back. <span class="keys">Shift+Escape leaves the page.</span></p>
+  </div>
+  <aside>
+    <section><h2>Recent</h2><ul id="log"></ul><p class="hint" id="nothing">Nothing yet.</p></section>
+    <section>
+      <h2>Your logins</h2>
+      <label class="switch"><span>Keep me signed in</span><small>On this computer. Whoever can read your files here could use them.</small><input type="checkbox" id="keep"></label>
+      <label class="switch"><span>Follow full access</span><small>When ezharness has full access, it doesn't ask here either, not even before Pay.</small><input type="checkbox" id="follow"></label>
+      <button type="button" class="bad" id="forget">Forget all</button>
+      <p class="hint">Once you've used the browser yourself, it asks you here before steps like Pay, Send and Delete.</p>
+    </section>
+  </aside>
+</main>
+<div id="say" role="status" hidden></div>
+
+<script>
+"use strict";
+{
+const $ = id => document.getElementById(id);
+const page = $("page"), ink = page.getContext("2d");
+let state = null, started = false, mine = false, asked = 0, dialogText = null, busy = "", size = [1280, 800];
+
+const theme = light => { document.documentElement.dataset.theme = light ? "light" : "dark"; $("theme").setAttribute("aria-pressed", String(light)); };
+let light = false;
+try { light = localStorage.getItem("ez.theme") === "light"; } catch { /* It works without. */ }
+theme(light);
+$("theme").onclick = () => { theme(light = !light); try { localStorage.setItem("ez.theme", light ? "light" : "dark"); } catch { /* This page only. */ } };
+
+let hush;
+const say = text => { $("say").textContent = text; $("say").hidden = false; clearTimeout(hush); hush = setTimeout(() => { $("say").hidden = true; }, 6000); };
+const post = (path, body) => fetch(path, {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify(body)});
+const nap = ms => new Promise(r => setTimeout(r, ms));
+
+const act = async body => {
+  try {
+    const r = await post("do", body);
+    if (r.status === 401) return lock();
+    const a = await r.json();
+    if (!a.ok) say(a.text);
+    return a;
+  } catch { say("No connection. Try again"); }
+};
+
+// ── The user's own hands. One request at a time, so that nothing overtakes. ──
+let steps = [], sending = false;
+const hand = async step => {
+  if (!mine) return;
+  const last = steps.at(-1);
+  if (step.k === "move" && last?.k === "move") steps[steps.length - 1] = step;
+  else if (step.k === "wheel" && last?.k === "wheel") { last.dx += step.dx; last.dy += step.dy; }
+  else steps.push(step);
+  if (sending) return;
+  sending = true;
+  while (steps.length && mine) {
+    const now = steps.splice(0, 100);
+    const a = await act({do: "hand", steps: now});
+    if (now.some(s => s.k !== "move" && s.k !== "wheel")) using(a?.using || {});
+    await nap(15);
+  }
+  steps = [];
+  sending = false;
+};
+const using = u => {
+  const touch = matchMedia("(pointer: coarse)").matches;
+  const field = u.kind === "text" || u.kind === "secret";
+  $("typing").hidden = !(mine && field && touch);
+  $("text").type = u.kind === "secret" ? "password" : "text";
+  $("choice").hidden = !(mine && u.kind === "choice");
+  if (u.kind === "choice") {
+    $("choice").replaceChildren(...u.options.map((o, i) => new Option(o, i)));
+    $("choice").value = u.now;
+  }
+};
+const at = e => { const b = page.getBoundingClientRect(); return {x: Math.round((e.clientX - b.left) * size[0] / b.width), y: Math.round((e.clientY - b.top) * size[1] / b.height)}; };
+const names = ["left", "middle", "right"];
+let clicks = 0, before = {t: 0, x: 0, y: 0}, finger = null;
+const count = p => { const near = performance.now() - before.t < 450 && Math.hypot(p.x - before.x, p.y - before.y) < 12; clicks = near ? clicks % 3 + 1 : 1; before = {t: performance.now(), ...p}; return clicks; };
+page.addEventListener("pointerdown", e => {
+  if (!mine) return;
+  page.focus({preventScroll: true});
+  if (e.pointerType === "touch") { finger = e.isPrimary ? {id: e.pointerId, x: e.clientX, y: e.clientY, moved: false} : null; return; }
+  e.preventDefault();
+  page.setPointerCapture(e.pointerId);
+  hand({k: "down", ...at(e), button: names[e.button], buttons: e.buttons, count: count(at(e))});
+});
+page.addEventListener("pointermove", e => {
+  if (!mine) return;
+  if (e.pointerType === "touch") {
+    if (finger?.id !== e.pointerId) return;
+    const dx = finger.x - e.clientX, dy = finger.y - e.clientY, by = size[0] / page.getBoundingClientRect().width;
+    if (!finger.moved && Math.hypot(dx, dy) < 8) return;
+    Object.assign(finger, {x: e.clientX, y: e.clientY, moved: true});
+    return hand({k: "wheel", ...at(e), dx: dx * by, dy: dy * by});
+  }
+  hand({k: "move", ...at(e), button: names[[1, 4, 2].findIndex(b => e.buttons & b)] || "none", buttons: e.buttons});
+});
+page.addEventListener("pointerup", e => {
+  if (!mine) return;
+  if (e.pointerType === "touch") {
+    if (finger?.id === e.pointerId && !finger.moved) {
+      const p = at(e), n = count(p);
+      hand({k: "move", ...p}); hand({k: "down", ...p, button: "left", buttons: 1, count: n}); hand({k: "up", ...p, button: "left", count: n});
+    }
+    finger = null;
+    return;
+  }
+  hand({k: "up", ...at(e), button: names[e.button], buttons: e.buttons, count: clicks});
+});
+page.addEventListener("pointercancel", () => { finger = null; });
+page.addEventListener("contextmenu", e => { if (mine) e.preventDefault(); });
+page.addEventListener("wheel", e => { if (!mine || e.ctrlKey) return; e.preventDefault(); const by = e.deltaMode === 1 ? 32 : 1; hand({k: "wheel", ...at(e), dx: e.deltaX * by, dy: e.deltaY * by}); }, {passive: false});
+const key = (e, up) => {
+  if (!mine || e.isComposing || e.key === "Dead" || e.key === "Process") return;
+  if (e.key === "Escape" && e.shiftKey) { if (!up) $("give").focus(); return e.preventDefault(); }
+  const own = (e.ctrlKey || e.metaKey) && !e.getModifierState("AltGraph");
+  // Pasting has an event of its own. The other shortcuts belong to the browser they're in.
+  if (own && !"aA".includes(e.key) && !["Backspace", "Delete", "ArrowLeft", "ArrowRight", "Home", "End"].includes(e.key)) return;
+  e.preventDefault();
+  hand({k: "key", up, key: e.key, code: e.code, n: e.keyCode, all: own && "aA".includes(e.key), mods: own ? 2 * e.ctrlKey + 4 * e.metaKey + 8 * e.shiftKey : 8 * e.shiftKey, text: own ? "" : e.key === "Enter" ? "\r" : e.key.length === 1 ? e.key : ""});
+};
+page.addEventListener("keydown", e => key(e, false));
+page.addEventListener("keyup", e => key(e, true));
+document.addEventListener("paste", e => { if (mine && document.activeElement === page) { e.preventDefault(); hand({k: "text", text: e.clipboardData.getData("text")}); } });
+const stroke = (k, n, text = "", more = {}) => { hand({k: "key", key: k, code: k, n, text, ...more}); hand({k: "key", key: k, code: k, n, up: true}); };
+$("typing").onsubmit = e => { e.preventDefault(); if ($("text").value) hand({k: "text", text: $("text").value}); $("text").value = ""; };
+$("t-enter").onclick = () => { $("typing").requestSubmit(); stroke("Enter", 13, "\r"); };
+$("t-clear").onclick = () => { $("text").value = ""; stroke("a", 65, "", {all: true, mods: 2}); stroke("Backspace", 8); };
+$("choice").onchange = e => hand({k: "pick", i: +e.target.value});
+$("where").onsubmit = e => { e.preventDefault(); if (mine) { hand({k: "go", to: $("url").value}); page.focus(); } };
+for (const b of document.querySelectorAll("[data-go]")) b.onclick = () => hand({k: "go", to: b.dataset.go});
+$("dialog").onsubmit = e => { e.preventDefault(); hand({k: "dialog", yes: true, text: $("d-in").value}); };
+$("d-no").onclick = () => hand({k: "dialog", yes: false});
+
+// ── Buttons ──
+for (const what of ["take", "give", "stop", "allow"]) $(what).onclick = async () => { $(what).disabled = true; await act({do: what, size: what === "take" && innerWidth < 700 ? [$("window").clientWidth, Math.round(innerHeight * .6)] : null}); $(what).disabled = false; };
+$("q-yes").onclick = () => act({do: "yes", id: asked, yes: true});
+$("q-no").onclick = () => act({do: "yes", id: asked, yes: false});
+for (const what of ["keep", "follow"]) $(what).onchange = async e => { busy = what; await act({do: what, on: e.target.checked}); busy = ""; draw(); };
+let sure;
+$("forget").onclick = async () => {
+  if ($("forget").dataset.sure) { delete $("forget").dataset.sure; clearTimeout(sure); $("forget").textContent = "Forget all"; return act({do: "forget"}); }
+  $("forget").dataset.sure = 1;
+  $("forget").textContent = "Yes, forget my logins";
+  sure = setTimeout(() => { delete $("forget").dataset.sure; $("forget").textContent = "Forget all"; }, 5000);
+};
+
+// ── What there is to see ──
+const draw = () => {
+  const s = state, was = mine;
+  mine = !!s?.hands;
+  const now = !s ? "none" : s.held || (s.open ? "agent" : "none");
+  $("who").dataset.s = now;
+  $("who").textContent = {agent: "Your agent has the browser", user: s?.hands ? "You have the browser" : "One moment…", stop: "Stopped. Your agent can't use it", none: "The browser is closed"}[now];
+  $("take").hidden = !s || s.held === "user";
+  $("take").classList.toggle("main", !s?.held);
+  $("give").hidden = s?.held !== "user";
+  $("stop").hidden = !s || !!s.held;
+  $("allow").hidden = s?.held !== "stop";
+  $("window").classList.toggle("mine", mine);
+  $("help").hidden = !mine;
+  page.tabIndex = mine ? 0 : -1;
+  page.setAttribute("role", mine ? "application" : "img");
+  for (const b of document.querySelectorAll(".mine-only")) b.hidden = !mine;
+  $("url").readOnly = !mine;
+  if (document.activeElement !== $("url") || !mine) $("url").value = s?.url || "";
+  $("where").hidden = !s?.open;
+  $("tabs").hidden = !(s?.tabs.length > 1);
+  $("tabs").replaceChildren(...(s?.tabs || []).map(t => {
+    const d = document.createElement("div"), b = document.createElement("button");
+    d.className = t.on ? "on" : "";
+    Object.assign(b, {type: "button", textContent: t.title, disabled: !mine, onclick: () => hand({k: "tab", id: t.id})});
+    d.append(b);
+    if (mine) { const x = document.createElement("button"); Object.assign(x, {type: "button", className: "shut", textContent: "×", onclick: () => hand({k: "shut", id: t.id})}); x.setAttribute("aria-label", `Close ${t.title}`); d.append(x); }
+    return d;
+  }));
+  size = s?.size || [1280, 800];
+  const [w, h] = size, by = w < 700 ? 2 : 1;
+  if (page.width !== w * by || page.height !== h * by) { Object.assign(page, {width: w * by, height: h * by}); page.parentElement.style.aspectRatio = `${w}/${h}`; }
+  const blank = !s?.open || !s.url;
+  $("empty").hidden = !blank;
+  $("e-title").textContent = !s ? "No browser yet" : s.open ? "An empty page" : "The browser is closed";
+  $("e-text").textContent = !s ? "Ask your agent for something on the web." : mine ? "Type an address above." : "It opens when your agent needs it. Or take over, and open a page yourself.";
+  const q = s?.question;
+  if (q && q.id !== asked) { asked = q.id; navigator.vibrate?.(200); }
+  $("question").hidden = !q;
+  if (q) { $("q-what").textContent = `Let it press “${q.what}”?`; $("q-site").textContent = `On ${q.site}. It may be signed in as you, and you may not be able to undo it.`; }
+  const d = mine && s.dialog;
+  $("dialog").hidden = !d;
+  if (d && d.text !== dialogText) { $("d-text").textContent = d.text || "Continue?"; $("d-in").value = d.given; $("d-in").hidden = d.kind !== "prompt"; $("d-no").hidden = d.kind === "alert"; }
+  dialogText = d ? d.text : null;
+  $("log").replaceChildren(...(s?.log || []).toReversed().map(l => {
+    const li = document.createElement("li"), t = document.createElement("time");
+    li.append(l.text);
+    t.textContent = new Date(l.at * 1000).toLocaleTimeString([], {hour: "2-digit", minute: "2-digit"});
+    li.append(t);
+    return li;
+  }));
+  $("nothing").hidden = !!s?.log.length;
+  for (const k of ["keep", "follow"]) if (k !== busy) $(k).checked = !!s?.[k];
+  for (const k of ["keep", "follow", "forget"]) $(k).disabled = !s || k === busy;
+  if (was && !mine) { steps = []; using({}); }
+  if (!was && mine) page.focus({preventScroll: true});
+  document.title = (q ? "Needs your yes · " : d ? "The page asks · " : "") + "Live browser · ezharness";
+};
+
+const lock = () => { started = false; $("all").hidden = true; $("enter").hidden = false; $("key").focus(); };
+const follow = async (path, use) => {
+  let seen = -1;
+  while (started) {
+    try {
+      const r = await fetch(`${path}?seen=${seen}`);
+      if (r.status === 401) return lock();
+      if (!r.ok) throw 0;
+      seen = await use(r);
+      if (document.hidden) await nap(500);
+    } catch { seen = -1; await nap(1500); }
+  }
+};
+const start = () => {
+  started = true;
+  $("enter").hidden = true;
+  $("all").hidden = false;
+  draw();
+  follow("state", async r => { const a = await r.json(); state = a.state; draw(); return a.number; });
+  follow("picture", async r => {
+    const b = await r.blob();
+    if (b.size) { const i = await createImageBitmap(b); ink.drawImage(i, 0, 0, page.width, page.height); i.close(); } else ink.clearRect(0, 0, page.width, page.height);
+    return r.headers.get("X-Number");
+  });
+};
+const enter = async k => { const r = await post("enter", {key: k}).catch(() => null); if (r?.ok) return start(); lock(); if (k) say(r ? "That key doesn't work" : "No connection. Try again"); };
+$("enter").onsubmit = e => { e.preventDefault(); enter($("key").value.trim()); $("key").value = ""; };
+const given = location.hash.slice(1);
+// The key doesn't stay in the address bar.
+if (given) { history.replaceState(null, "", location.pathname); enter(given); }
+else fetch("state?seen=-1").then(r => r.ok ? start() : lock()).catch(() => lock());
+}
+</script>
+</body>
+</html>

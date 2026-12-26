@@ -1,0 +1,117 @@
+# Every push to development or master runs the tests. A tag vX.Y.Z also builds
+# both programs for Linux and publishes them as a GitHub release, with the
+# CHANGELOG section as its notes. The tag must match Cargo.toml's version.
+# Started by hand, it builds both programs too, but publishes nothing: a way to
+# try the builds before tagging.
+#
+# The builds run on Ubuntu 22.04 so the binaries need glibc 2.35 or newer,
+# not the newest. They link only libc: ONNX Runtime, for memory search, is
+# loaded at run time from the model folder.
+name: publish
+
+on:
+  push:
+    branches: [master, development]
+    tags: ["v*"]
+  workflow_dispatch:
+
+concurrency:
+  group: publish-${{ github.ref }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  version:
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.v.outputs.version }}
+    steps:
+      - name: 🧾 Checkout source
+        uses: actions/checkout@v5
+      - name: 🏷️ Version
+        id: v
+        run: |
+          set -euo pipefail
+          version=$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -1)
+          test -n "$version"
+          if [ "${{ github.ref_type }}" = tag ] && [ "${GITHUB_REF_NAME#v}" != "$version" ]; then
+            echo "::error::tag $GITHUB_REF_NAME does not match Cargo.toml ($version)"
+            exit 1
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
+  test:
+    needs: version
+    uses: ./.github/workflows/test.yml
+
+  build:
+    needs: [version, test]
+    if: github.ref_type == 'tag' || github.event_name == 'workflow_dispatch'
+    strategy:
+      matrix:
+        include:
+          - runner: ubuntu-22.04
+            arch: x86_64
+          - runner: ubuntu-22.04-arm
+            arch: aarch64
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - name: 🧾 Checkout source
+        uses: actions/checkout@v5
+
+      - name: 🦀 Rust
+        run: |
+          rustup toolchain install stable --profile minimal
+          rustup default stable
+
+      - name: 🛠️ Build
+        run: cargo build --locked --release --workspace --bins
+
+      - name: 📦 Archive
+        run: |
+          set -euo pipefail
+          name="ezharness_v${{ needs.version.outputs.version }}_linux_${{ matrix.arch }}"
+          mkdir -p "dist/$name"
+          cp target/release/ezharness target/release/ezharness-matrix install env.example README.md LICENSE CHANGELOG.md "dist/$name/"
+          tar -C dist -czf "dist/$name.tar.gz" "$name"
+          "dist/$name/ezharness" --version
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: linux-${{ matrix.arch }}
+          path: dist/*.tar.gz
+
+  release:
+    needs: [version, build]
+    if: github.ref_type == 'tag'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: 🧾 Checkout source
+        uses: actions/checkout@v5
+
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+
+      - name: 📝 Release notes and checksums
+        run: |
+          set -euo pipefail
+          v="${{ needs.version.outputs.version }}"
+          awk -v h="## [$v]" 'index($0, h) == 1 {f=1; next} f && /^## /{exit} f' CHANGELOG.md > release-notes.md
+          # On the release page, a link to a file here needs its whole address.
+          sed -i -E "s#\]\((docs/|README|DEVELOPER|CHANGELOG)#](https://github.com/${{ github.repository }}/blob/v$v/\1#g" release-notes.md
+          test -s release-notes.md || echo "See CHANGELOG.md." > release-notes.md
+          (cd dist && sha256sum *.tar.gz > SHA256SUMS)
+          cat dist/SHA256SUMS
+
+      - name: 📦 GitHub release
+        uses: softprops/action-gh-release@v2
+        with:
+          body_path: release-notes.md
+          files: dist/*
+          fail_on_unmatched_files: true

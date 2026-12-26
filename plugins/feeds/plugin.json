@@ -1,0 +1,22 @@
+{
+  "name": "feeds",
+  "version": "1.0",
+  "description": "News from sites you follow",
+  "tools": [
+    {
+      "name": "read",
+      "description": "Newest articles from news feeds (RSS or Atom), or of sites that have one",
+      "run": "feeds.py",
+      "input": {
+        "type": "object",
+        "properties": {
+          "urls": {"type": "array", "items": {"type": "string"}, "description": "Feeds or sites. Leave it out for those the user follows"},
+          "count": {"type": "integer", "description": "How many articles in all, 1-50 (default 12)"},
+          "days": {"type": "integer", "description": "Only from the last so many days"}
+        }
+      },
+      "access": "network",
+      "timeout": 60
+    }
+  ]
+}

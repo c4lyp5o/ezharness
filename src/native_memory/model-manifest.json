@@ -1,0 +1,47 @@
+{
+  "runtime": {
+    "repo": "microsoft/onnxruntime",
+    "version": "1.23.2",
+    "license": "MIT",
+    "archives": {
+      "linux-x86_64": {"url": "https://github.com/microsoft/onnxruntime/releases/download/v1.23.2/onnxruntime-linux-x64-1.23.2.tgz", "sha256": "1fa4dcaef22f6f7d5cd81b28c2800414350c10116f5fdd46a2160082551c5f9b"},
+      "linux-aarch64": {"url": "https://github.com/microsoft/onnxruntime/releases/download/v1.23.2/onnxruntime-linux-aarch64-1.23.2.tgz", "sha256": "7c63c73560ed76b1fac6cff8204ffe34fe180e70d6582b5332ec094810241e5c"},
+      "darwin-arm64": {"url": "https://github.com/microsoft/onnxruntime/releases/download/v1.23.2/onnxruntime-osx-arm64-1.23.2.tgz", "sha256": "b4d513ab2b26f088c66891dbbc1408166708773d7cc4163de7bdca0e9bbb7856"},
+      "darwin-x86_64": {"url": "https://github.com/microsoft/onnxruntime/releases/download/v1.23.2/onnxruntime-osx-x86_64-1.23.2.tgz", "sha256": "d10359e16347b57d9959f7e80a225a5b4a66ed7d7e007274a15cae86836485a6"},
+      "windows-amd64": {"url": "https://github.com/microsoft/onnxruntime/releases/download/v1.23.2/onnxruntime-win-x64-1.23.2.zip", "sha256": "0b38df9af21834e41e73d602d90db5cb06dbd1ca618948b8f1d66d607ac9f3cd"},
+      "windows-arm64": {"url": "https://github.com/microsoft/onnxruntime/releases/download/v1.23.2/onnxruntime-win-arm64-1.23.2.zip", "sha256": "1cfe88b6435df3b5fb0e9f6bd7d6f5df1e887b6174de7f6e2a47bab956f3f168"}
+    }
+  },
+  "embed": {
+    "repo": "BAAI/bge-small-en-v1.5",
+    "revision": "5c38ec7c405ec4b44b94cc5a9bb96e735b38267a",
+    "license": "MIT",
+    "runtime": "onnxruntime==1.23.2",
+    "pooling": "CLS then unit normalize",
+    "query_instruction": "Represent this sentence for searching relevant passages: ",
+    "files": {
+      "model": {"path": "embed.onnx", "remote": "onnx/model.onnx", "sha256": "828e1496d7fabb79cfa4dcd84fa38625c0d3d21da474a00f08db0f559940cf35"},
+      "tokenizer": {"path": "embed-tokenizer.json", "remote": "tokenizer.json", "sha256": "d241a60d5e8f04cc1b2b3e9ef7a4921b27bf526d9f6050ab90f9267a1f9e5c66"}
+    }
+  },
+  "rerank": {
+    "repo": "cross-encoder/ms-marco-MiniLM-L6-v2",
+    "revision": "eeed17e3bfc6fa06a790f2d12a9501fec587fccf",
+    "license": "Apache-2.0",
+    "runtime": "onnxruntime==1.23.2",
+    "files": {
+      "model": {"path": "rerank.onnx", "remote": "onnx/model.onnx", "sha256": "5d3e70fd0c9ff14b9b5169a51e957b7a9c74897afd0a35ce4bd318150c1d4d4a"},
+      "tokenizer": {"path": "rerank-tokenizer.json", "remote": "tokenizer.json", "sha256": "d241a60d5e8f04cc1b2b3e9ef7a4921b27bf526d9f6050ab90f9267a1f9e5c66"}
+    }
+  },
+  "extract": {
+    "repo": "unsloth/Qwen3-4B-Instruct-2507-GGUF",
+    "revision": "84c5e204f197d28e017f787f19bd1e7133887a73",
+    "license": "Apache-2.0",
+    "runtime": "llama-cpp-python==0.3.16",
+    "quantization": "Q4_K_M",
+    "files": {
+      "model": {"path": "extract.gguf", "remote": "Qwen3-4B-Instruct-2507-Q4_K_M.gguf", "sha256": "3605803b982cb64aead44f6c1b2ae36e3acdb41d8e46c8a94c6533bc4c67e597"}
+    }
+  }
+}

@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">ezharness</string>
+    <string name="service_summary">Lets your agent use the apps you allow</string>
+    <string name="service_description">Your agent can use the apps you allow: open them, read the screen, tap and type.\n\nIt asks before it uses an app. It can\'t unlock your phone or fill in passwords. Stop is on the screen while it works.\n\nWhat\'s on the screen goes to your computer and your AI model.</string>
+</resources>

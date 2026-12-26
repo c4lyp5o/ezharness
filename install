@@ -1,0 +1,315 @@
+#!/usr/bin/env python3
+"""Install ezharness and its Matrix connector as one local release."""
+
+import argparse
+import filecmp
+import json
+import os
+import sys
+
+if os.name == "nt":
+    sys.exit("On Windows, run install.cmd instead.")
+
+import fcntl
+import hashlib
+from pathlib import Path
+import platform
+import re
+import shutil
+import stat
+import subprocess
+import tarfile
+import tempfile
+from urllib.request import Request, urlopen
+
+
+PROGRAMS = ("ezharness", "ezharness-matrix")
+STORE_NAME = ".ezharness-install"
+ROOT = Path(__file__).resolve().parent
+RUST = (1, 96)
+RELEASES = "https://api.github.com/repos/c4lyp5o/ezharness/releases"
+VERSION = re.compile(r"[0-9]+\.[0-9]+\.[0-9]+(?:[-+][0-9A-Za-z.+-]+)?")
+
+
+def check_rust():
+    need = f"ezharness needs Rust {RUST[0]}.{RUST[1]} or newer"
+    get = "Get it from https://rustup.rs, open a new terminal, and run ./install again"
+    try:
+        said = subprocess.run(["cargo", "--version"], cwd=ROOT, capture_output=True, text=True, check=True, timeout=60).stdout
+    except FileNotFoundError:
+        raise ValueError(f"{need}. {get}") from None
+    found = re.search(r"(\d+)\.(\d+)", said)
+    if found and (int(found[1]), int(found[2])) < RUST:
+        raise ValueError(f"{need}, and this is {found[0]}. {get}")
+
+
+def check_requirements():
+    """Stop before building if something the build needs is missing, and say what to install."""
+    script = ROOT / "scripts" / "check.sh"
+    if not script.is_file():
+        return
+    result = subprocess.run(["/bin/sh", str(script), "--build"], cwd=ROOT, capture_output=True, text=True, timeout=60)
+    if result.returncode:
+        print(result.stdout, file=sys.stderr, end="")
+        raise ValueError("Some things ezharness needs are missing: see above")
+
+
+def build():
+    check_requirements()
+    check_rust()
+    command = [
+        "cargo", "build", "--locked", "--release", "--workspace", "--bins",
+        "--message-format=json-render-diagnostics",
+    ]
+    result = subprocess.run(command, cwd=ROOT, stdout=subprocess.PIPE, check=True)
+    sources = {}
+    for line in result.stdout.splitlines():
+        try:
+            message = json.loads(line)
+        except (ValueError, UnicodeError):
+            continue
+        if isinstance(message, dict) and message.get("reason") == "compiler-artifact" and message.get("executable"):
+            name = message["target"]["name"]
+            if name in PROGRAMS and "bin" in message["target"]["kind"]:
+                sources[name] = Path(message["executable"])
+    return sources
+
+
+def bundled():
+    """In an unpacked release, the programs that came with this script."""
+    if (ROOT / "Cargo.toml").exists():
+        return None
+    sources = {name: ROOT / name for name in PROGRAMS}
+    return sources if all(is_executable(path) for path in sources.values()) else None
+
+
+def fetch(url, accept="application/octet-stream"):
+    with urlopen(Request(url, headers={"Accept": accept, "User-Agent": "ezharness-install"}), timeout=60) as response:
+        return response.read()
+
+
+def download(wanted, into, releases=RELEASES):
+    """A published release for this computer, checked against its SHA256SUMS."""
+    machine = {"amd64": "x86_64", "arm64": "aarch64"}.get(platform.machine().lower(), platform.machine().lower())
+    if platform.system() != "Linux" or machine not in ("x86_64", "aarch64"):
+        raise ValueError(f"No published build for {platform.system()} {machine}; run ./install from a checkout to build one")
+    where = f"{releases}/latest" if wanted == "latest" else f"{releases}/tags/v{wanted.removeprefix('v')}"
+    try:
+        release = json.loads(fetch(where, "application/vnd.github+json"))
+    except OSError as error:
+        raise ValueError(f"Can't get the release list: {error}") from None
+    assets = {a["name"]: a["browser_download_url"] for a in release.get("assets", [])}
+    name = f"ezharness_{release['tag_name']}_linux_{machine}.tar.gz"
+    if name not in assets or "SHA256SUMS" not in assets:
+        raise ValueError(f"Release {release['tag_name']} has no {name}")
+    print(f"Downloading {name}", flush=True)
+    sums = dict(reversed(line.split(maxsplit=1)) for line in fetch(assets["SHA256SUMS"]).decode().splitlines() if line.strip())
+    data = fetch(assets[name])
+    if hashlib.sha256(data).hexdigest() != sums.get(name, "").strip():
+        raise ValueError(f"{name} does not match its SHA-256 in SHA256SUMS")
+    archive = into / name
+    archive.write_bytes(data)
+    with tarfile.open(archive) as packed:
+        members = {Path(m.name).name: m for m in packed.getmembers() if m.isfile() and Path(m.name).name in PROGRAMS}
+        if set(members) != set(PROGRAMS):
+            raise ValueError(f"{name} doesn't hold both programs")
+        sources = {}
+        for program, member in members.items():
+            target = into / program
+            target.write_bytes(packed.extractfile(member).read())
+            target.chmod(0o755)
+            sources[program] = target
+    return sources
+
+
+def sync_dir(directory):
+    fd = os.open(directory, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+
+
+def switch_link(path, target):
+    with tempfile.TemporaryDirectory(prefix=".ezharness-link-", dir=path.parent) as directory:
+        staged = Path(directory) / "link"
+        staged.symlink_to(target)
+        os.replace(staged, path)
+        sync_dir(path.parent)
+
+
+def read_release(link, releases):
+    if not link.is_symlink():
+        if link.exists():
+            raise ValueError(f"Expected a release link at {link}")
+        return None
+    try:
+        release = link.resolve(strict=True)
+    except (OSError, RuntimeError) as error:
+        raise ValueError(f"Can't resolve the release at {link}: {error}") from None
+    if release.parent != releases or not release.is_dir():
+        raise ValueError(f"Release link {link} points outside {releases}")
+    present = [release / name for name in PROGRAMS if os.path.lexists(release / name)]
+    if not present or any(p.is_symlink() or not is_executable(p) for p in present):
+        raise ValueError(f"Release at {release} is missing its executable files")
+    return release
+
+
+def is_executable(path):
+    return path.is_file() and os.access(path, os.X_OK)
+
+
+def version(path):
+    result = subprocess.run([path, "--version"], capture_output=True, text=True, check=True, timeout=10)
+    name, _, number = result.stdout.strip().partition(" ")
+    if name != path.name or not VERSION.fullmatch(number):
+        raise ValueError(f"{path.name} did not print a recognized version")
+    return number
+
+
+def save_release(releases, sources, previous=None, legacy=False):
+    with tempfile.TemporaryDirectory(prefix=".staged-", dir=releases) as directory:
+        stage = Path(directory)
+        for name, source in sources.items():
+            target = stage / name
+            shutil.copyfile(source, target)
+            target.chmod(0o755)
+            with target.open("rb") as binary:
+                os.fsync(binary.fileno())
+        versions = [] if legacy else [version(stage / name) for name in PROGRAMS]
+        if previous is not None:
+            (stage / "previous").symlink_to(Path("..") / previous.name)
+        sync_dir(stage)
+        label = "legacy" if legacy else "-".join(versions)
+        suffix = stage.name[len(".staged-"):]
+        release = releases / f"{label}-{suffix}"
+        stage.rename(release)
+        sync_dir(releases)
+        return release
+
+
+def check_public_paths(bin_dir, current):
+    existing = {}
+    for name in PROGRAMS:
+        path = bin_dir / name
+        target = Path(STORE_NAME) / "current" / name
+        if path.is_symlink() and Path(os.readlink(path)) == target:
+            continue
+        if os.path.lexists(path):
+            if not is_executable(path):
+                raise ValueError(f"Will not replace {path}: expected an executable file")
+            if current is not None:
+                old = current / name
+                if not old.is_file() or not filecmp.cmp(path, old, shallow=False):
+                    raise ValueError(f"Will not replace {path}: it differs from the active release")
+            existing[name] = path
+    return existing
+
+
+def activate(current_link, release):
+    switch_link(current_link, Path("releases") / release.name)
+
+
+def link_programs(bin_dir):
+    for name in reversed(PROGRAMS):
+        path = bin_dir / name
+        target = Path(STORE_NAME) / "current" / name
+        if not path.is_symlink() or Path(os.readlink(path)) != target:
+            switch_link(path, target)
+
+
+def install_or_rollback(args, bin_dir, store, releases, sources):
+    current_link = store / "current"
+    current = read_release(current_link, releases)
+    legacy = check_public_paths(bin_dir, current)
+
+    if args.action == "rollback":
+        previous = current and read_release(current / "previous", releases)
+        if previous is None:
+            raise ValueError("No previous release is available")
+        link_programs(bin_dir)
+        activate(current_link, previous)
+        print(f"Restored {previous.name} in {bin_dir}")
+        return
+
+    if current and all((current / name).is_file() and filecmp.cmp(source, current / name, shallow=False)
+                       for name, source in sources.items()):
+        link_programs(bin_dir)
+        print(f"Already installed: {current.name} in {bin_dir}")
+        return
+
+    if current is None and legacy:
+        current = save_release(releases, legacy, legacy=True)
+        # Until activation, old files and newly managed links run the same pair.
+        activate(current_link, current)
+
+    release = save_release(releases, sources, previous=current)
+    link_programs(bin_dir)
+    activate(current_link, release)
+    print(f"Installed {release.name} in {bin_dir}")
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("action", nargs="?", choices=("install", "rollback"), default="install")
+    parser.add_argument("--bin-dir", type=Path, default=Path.home() / ".local/bin",
+                        help="where to put the executable links (default: ~/.local/bin)")
+    parser.add_argument("--from-dir", type=Path,
+                        help="use a trusted directory with both built binaries, instead of running Cargo")
+    parser.add_argument("--download", nargs="?", const="latest", metavar="VERSION",
+                        help="download a published release instead of building (default: the latest)")
+    args = parser.parse_args()
+    if args.action == "rollback" and (args.from_dir is not None or args.download):
+        parser.error("--from-dir and --download are only for installing")
+    if args.from_dir is not None and args.download:
+        parser.error("use --from-dir or --download, not both")
+    downloads = tempfile.TemporaryDirectory(prefix="ezharness-download-")
+
+    try:
+        bin_dir = args.bin_dir.expanduser().resolve()
+        store = bin_dir / STORE_NAME
+        releases = store / "releases"
+        sources = None
+        if args.action == "install":
+            if args.from_dir is not None:
+                sources = {name: args.from_dir.expanduser().resolve() / name for name in PROGRAMS}
+            elif args.download:
+                sources = download(args.download, Path(downloads.name))
+            else:
+                sources = bundled() or build()
+            for name in PROGRAMS:
+                path = sources.get(name)
+                if path is None or not is_executable(path):
+                    raise ValueError(f"Missing executable {name}; build or provide both binaries")
+                if path.parent.resolve() == bin_dir:
+                    raise ValueError("The install directory must differ from the build directory")
+
+        if args.action == "rollback" and not store.is_dir():
+            raise ValueError("No previous release is available")
+        for directory in (store, releases):
+            if directory.is_symlink():
+                raise ValueError(f"Expected a local installation directory at {directory}")
+            directory.mkdir(parents=True, exist_ok=True, mode=0o700)
+
+        fd = os.open(store / "lock", os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW | os.O_NONBLOCK, 0o600)
+        with os.fdopen(fd, "rb"):
+            if not stat.S_ISREG(os.fstat(fd).st_mode):
+                raise ValueError("The install lock is not a regular file")
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                raise ValueError(f"Another install or rollback is using {bin_dir}") from None
+            install_or_rollback(args, bin_dir, store, releases, sources)
+    except (OSError, ValueError, subprocess.SubprocessError) as error:
+        print(f"ezharness install: {error}", file=sys.stderr)
+        return 1
+    except KeyboardInterrupt:
+        print("ezharness install: interrupted", file=sys.stderr)
+        return 130
+    finally:
+        downloads.cleanup()
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

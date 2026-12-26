@@ -1,0 +1,38 @@
+[package]
+name = "ezharness"
+version = "1.0.0"
+edition = "2024"
+license = "MIT"
+description = "A terminal agent harness with a soul: persistent memory, skills, sessions, and a folder jail."
+
+[dependencies]
+crossterm = "0.29"
+ratatui = "0.30.2"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+ureq = { version = "3", features = ["json"] }
+libc = "0.2"
+regex = "1"
+ignore = "0.4"
+globset = "0.4"
+unicode-width = "0.2"
+toml = { version = "1", default-features = false, features = ["std", "parse", "serde"] }
+sha2 = "0.11"
+rusqlite = { version = "0.41.1", default-features = false, features = ["bundled", "backup"] }
+tiny_http = "0.12"
+pulldown-cmark = { version = "0.13", default-features = false, features = ["html"] }
+# Memory search runs the ONNX models in-process. ONNX Runtime itself is loaded
+# at run time from the model folder, so building needs no native library.
+ort = { version = "=2.0.0-rc.15", default-features = false, features = ["load-dynamic", "api-23"] }
+tokenizers = { version = "=0.22.1", default-features = false, features = ["fancy-regex"] }
+
+# The Matrix connector is its own binary so the core keeps its small
+# dependency tree; `cargo build --release --workspace` builds both.
+[workspace]
+members = [".", "connectors/matrix"]
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 4
+strip = true

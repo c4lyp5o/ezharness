@@ -1,0 +1,6 @@
+{
+  "name": "hindsight",
+  "version": "1.0",
+  "description": "Hindsight as another memory: it learns facts from your conversations, on your own Hindsight server",
+  "memory": {"run": "memory.py", "access": "network", "timeout": 300}
+}

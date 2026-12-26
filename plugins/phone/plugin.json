@@ -1,0 +1,8 @@
+{
+  "name": "phone",
+  "version": "1.0",
+  "description": "See and control the user's Android phone: open apps, read the screen, tap, type and scroll",
+  "mcp": {
+    "phone": {"command": "${CLAUDE_PLUGIN_ROOT}/phone.py", "access": ["network"]}
+  }
+}

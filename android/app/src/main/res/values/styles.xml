@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="launcher">#212024</color>
+    <style name="Theme.Ez" parent="android:Theme.Material.NoActionBar">
+        <item name="android:windowBackground">#131316</item>
+    </style>
+</resources>

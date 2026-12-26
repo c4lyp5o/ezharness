@@ -1,0 +1,8 @@
+{
+  "name": "browser",
+  "version": "1.0",
+  "description": "Use web pages in a browser of its own: open them, read and see them, click, type and scroll",
+  "mcp": {
+    "browser": {"command": "${CLAUDE_PLUGIN_ROOT}/browser.py", "access": ["web"]}
+  }
+}

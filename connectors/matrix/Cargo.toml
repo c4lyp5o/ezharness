@@ -1,0 +1,17 @@
+[package]
+name = "ezharness-matrix"
+version = "0.1.2"
+edition = "2024"
+license = "MIT"
+description = "Matrix connector for `ezharness gateway`: end-to-end encrypted chat with your agent."
+publish = false
+
+[dependencies]
+matrix-sdk = { version = "0.20.1", features = ["markdown", "bundled-sqlite"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "io-std", "io-util", "sync", "time"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+anyhow = "1"
+futures-util = "0.3"
+rpassword = "7"
+tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }

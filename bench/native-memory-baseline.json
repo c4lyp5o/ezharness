@@ -1,0 +1,13 @@
+{
+  "source_revision": "3fc2d3d25fb3438860fa8475a192ee729eded79f",
+  "profile": "release; warm; 25 samples at each size; one process; synthetic JSONL",
+  "durability": "legacy temp file and rename, without SQLite FULL sync semantics",
+  "baseline_smoke_passed": 4,
+  "baseline_smoke_attempted": 4,
+  "binary_bytes": 10969744,
+  "gateway_rss_bytes": 6176768,
+  "storage_ms": [
+    {"turns":1000,"append_p50":1.103,"append_p95":1.333,"resume_p50":2.038,"resume_p95":2.180,"search_p50":2.558,"search_p95":2.633},
+    {"turns":10000,"append_p50":10.680,"append_p95":11.521,"resume_p50":23.818,"resume_p95":24.746,"search_p50":30.057,"search_p95":30.428}
+  ]
+}

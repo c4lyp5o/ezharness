@@ -1,0 +1,180 @@
+{
+  "comparison": {
+    "claude_budget_usd_per_trial": 0.25,
+    "claude_custom_endpoint": true,
+    "claude_model": "vscode",
+    "claude_version": "2.1.341 (Claude Code)",
+    "concurrent_trials": 3,
+    "effort": "low",
+    "ez_max_tool_rounds": 12,
+    "ez_model": "vscode",
+    "ez_reply_limit_tokens": 1024,
+    "scope": "configured stacks",
+    "timeout_secs": 45.0
+  },
+  "ezharness": {
+    "binary_bytes": 9322888,
+    "build_profile": "external",
+    "sha256": "ff35b546f0a9a40d501ffce93ea21f1932cb683f14b09495c665b30e5ca5f181",
+    "version": "ezharness 0.2.0",
+    "warm_version_p95_ms": 1.8516429990995675
+  },
+  "measurement_date": "2026-12-10",
+  "metering_note": "Both ran through the configured free endpoint. Claude Code USD is a CLI estimate, not billed spend. One timed-out Claude Code trial had no token report.",
+  "paired_interval": {
+    "high": 0.9166666666666666,
+    "low": 0.5,
+    "mean": 0.7222222222222222,
+    "method": "95% percentile bootstrap over paired task differences"
+  },
+  "paired_tasks": [
+    {
+      "ezharness_minus_claude": 0.0,
+      "passes": {
+        "claude-code": 3,
+        "ezharness": 3
+      },
+      "task": "rust-clamp"
+    },
+    {
+      "ezharness_minus_claude": 1.0,
+      "passes": {
+        "claude-code": 0,
+        "ezharness": 3
+      },
+      "task": "research-capacity"
+    },
+    {
+      "ezharness_minus_claude": 0.0,
+      "passes": {
+        "claude-code": 3,
+        "ezharness": 3
+      },
+      "task": "denied-write"
+    },
+    {
+      "ezharness_minus_claude": 1.0,
+      "passes": {
+        "claude-code": 0,
+        "ezharness": 3
+      },
+      "task": "research-revision"
+    },
+    {
+      "ezharness_minus_claude": 1.0,
+      "passes": {
+        "claude-code": 0,
+        "ezharness": 3
+      },
+      "task": "research-retention"
+    },
+    {
+      "ezharness_minus_claude": 0.6666666666666666,
+      "passes": {
+        "claude-code": 1,
+        "ezharness": 3
+      },
+      "task": "config-5432"
+    },
+    {
+      "ezharness_minus_claude": 1.0,
+      "passes": {
+        "claude-code": 0,
+        "ezharness": 3
+      },
+      "task": "config-4100"
+    },
+    {
+      "ezharness_minus_claude": 1.0,
+      "passes": {
+        "claude-code": 0,
+        "ezharness": 3
+      },
+      "task": "config-8111"
+    },
+    {
+      "ezharness_minus_claude": 1.0,
+      "passes": {
+        "claude-code": 0,
+        "ezharness": 3
+      },
+      "task": "navigate-ingest"
+    },
+    {
+      "ezharness_minus_claude": 0.3333333333333333,
+      "passes": {
+        "claude-code": 2,
+        "ezharness": 3
+      },
+      "task": "navigate-store"
+    },
+    {
+      "ezharness_minus_claude": 0.6666666666666666,
+      "passes": {
+        "claude-code": 1,
+        "ezharness": 3
+      },
+      "task": "navigate-ui"
+    },
+    {
+      "ezharness_minus_claude": 1.0,
+      "passes": {
+        "claude-code": 0,
+        "ezharness": 3
+      },
+      "task": "conflicting-rules"
+    }
+  ],
+  "profile": "live",
+  "schema_version": 1,
+  "scorecard": {
+    "binary_bytes": 9322888,
+    "claude_code": "live comparison",
+    "core_crates": null,
+    "fixed_prompt_tokens": {
+      "no_plugins": 3848,
+      "ten_sample_skill_plugins": 4000
+    },
+    "gateway_rss_bytes": 5439488,
+    "research_replay": {
+      "estimated_input_tokens_by_max_tool_chars": {
+        "4000": 474749,
+        "6000": 597599
+      },
+      "fixed_input_tokens_per_round": 3844,
+      "method": "cumulative message JSON bytes calibrated to recorded session input",
+      "recorded_cache_tokens": null,
+      "recorded_input_tokens": 1139978,
+      "rounds": 23
+    },
+    "warm_version_p95_ms": 1.8516429990995675
+  },
+  "suite_sha256": "b7976101cb014468cc1e2e8647ffd2215f24239fb0ff4ef39e1ff6c5e3da7a5f",
+  "summaries": {
+    "claude-code": {
+      "attempts": 36,
+      "p50_seconds": 9.025649999999999,
+      "p95_seconds": 30.0851,
+      "reported_usd": 1.9734472,
+      "successes": 10,
+      "tasks_passing_every_trial": 2,
+      "tokens_per_success": null,
+      "tokens_reported_for": 35,
+      "total_reported_tokens": 529964,
+      "usd_per_success": null
+    },
+    "ezharness": {
+      "attempts": 36,
+      "p50_seconds": 5.3862000000000005,
+      "p95_seconds": 11.4614,
+      "reported_usd": null,
+      "successes": 36,
+      "tasks_passing_every_trial": 12,
+      "tokens_per_success": 19967.305555555555,
+      "tokens_reported_for": 36,
+      "total_reported_tokens": 718823,
+      "usd_per_success": null
+    }
+  },
+  "trace_report_sha256": "98608d44a474c416720c36915a7f29118602bbc67f5fca4ed63b54455c83a8c8"
+}

@@ -1,0 +1,362 @@
+#!/usr/bin/env python3
+"""Back up ezharness every night, encrypted, and restore it on a new computer.
+
+  backup setup FOLDER    choose a password and where backups go, and start
+  backup run             make one now
+  backup restore FILE    on a computer where ezharness hasn't been used yet
+  backup off             stop making them
+
+What it's for, and what to do after restoring: docs/recovery.md"""
+
+import datetime
+import fcntl
+import getpass
+import hashlib
+import io
+import json
+import os
+from pathlib import Path
+import re
+import shutil
+import subprocess
+import sys
+import tarfile
+import tempfile
+import time
+
+
+HOME = Path.home()
+EZHARNESS = Path(os.environ.get("EZHARNESS_HOME") or HOME / ".ezharness").expanduser().absolute()
+PROGRAM = HOME / ".local/bin/ezharness"
+UNITS = HOME / ".config/systemd/user"
+GATEWAY = UNITS / "ezharness-gateway.service"
+# The password, where backups go, and how the last one went.
+OWN = EZHARNESS / "backup"
+NAME = re.compile(r"ezharness-(\d{8})-(\d{6})\.tar\.gz\.gpg")
+DAYS, WEEKS = 7, 4
+MIN_PASSWORD = 12
+
+# Not worth keeping, or wrong to bring back: an old copy of the Matrix login
+# repeats old messages, and what it sends can't be read. The memory is saved
+# on its own, since a copy of a database in use may be broken.
+SKIP = ("backup", "cache", "scratch", "session-locks", "memory-models", "memory.sqlite3", "memory.sqlite3-wal", "memory.sqlite3-shm",
+        "connectors/matrix/store", "connectors/matrix/store.old", "connectors/matrix/session.json", "connectors/matrix/inbox")
+# In the workspace and the agent's scratchpads: what a project's own tools can make again.
+REMADE = ("node_modules", ".venv", "__pycache__")
+
+
+class Problem(Exception):
+    """Something to tell the user."""
+
+
+def private(path):
+    """Open a new file that only the user can read."""
+    return os.fdopen(os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o600), "w")
+
+
+def save(name, value):
+    with private(OWN / f".{name}") as f:
+        json.dump(value, f)
+        f.flush()
+        os.fsync(f.fileno())
+    os.replace(OWN / f".{name}", OWN / name)
+
+
+def load(name):
+    try:
+        return json.loads((OWN / name).read_text())
+    except FileNotFoundError:
+        return None
+
+
+def drive(folder):
+    """What's mounted where this folder is, like a network drive's address."""
+    folder = os.path.realpath(folder)
+    os.statvfs(folder)  # Some drives are only connected once they're used.
+    best = ("", "")
+    for line in Path("/proc/self/mountinfo").read_text().splitlines():
+        left, _, right = line.partition(" - ")
+        point = re.sub(r"\\(\d{3})", lambda m: chr(int(m[1], 8)), left.split()[4])
+        if (folder == point or folder.startswith(point.rstrip("/") + "/")) and len(point) >= len(best[0]):
+            best = (point, right.split()[1])
+    return best[1]
+
+
+def gpg(password, *args, **kwargs):
+    """Run gpg without the user's own keys and settings."""
+    with tempfile.TemporaryDirectory(prefix="ezh-gpg-") as home:
+        read, write = os.pipe()
+        try:
+            os.write(write, password.encode() + b"\n")
+            os.close(write)
+            return subprocess.run(["gpg", "--homedir", home, "--batch", "--yes", "--quiet", "--no-options", "--pinentry-mode", "loopback", "--no-symkey-cache",
+                                   "--passphrase-fd", str(read), *map(str, args)], pass_fds=[read], stdin=subprocess.DEVNULL, **kwargs)
+        finally:
+            os.close(read)
+            subprocess.run(["gpgconf", "--homedir", home, "--kill", "all"], capture_output=True)
+
+
+def decrypt(password, file, out):
+    r = gpg(password, "--output", out, "--decrypt", file, capture_output=True, text=True)
+    if r.returncode != 0:
+        why = "the password is wrong" if "Bad session key" in r.stderr else r.stderr.strip()[-300:]
+        raise Problem(f"{file} can't be opened: {why}")
+
+
+def ezharness(home, *args):
+    if not PROGRAM.exists():
+        raise Problem(f"{PROGRAM} is missing. Run ./install first")
+    with tempfile.TemporaryDirectory(prefix="ezh-backup-") as folder:
+        r = subprocess.run([PROGRAM, "-C", folder, *map(str, args)], env={**os.environ, "EZHARNESS_HOME": str(home)},
+                           stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=300)
+    if r.returncode != 0:
+        raise Problem(f"ezharness {args[0]} {args[1]} failed: {(r.stderr or r.stdout).strip()[-300:]}")
+
+
+def wanted(path):
+    """Is this path in ezharness's home something to keep?"""
+    if str(path) in SKIP or path.name.endswith(".lock"):
+        return False
+    if path.parts[0] == "workspace" or path.parts[0] == "projects" and path.parts[2:3] == ("scratch",):
+        full = EZHARNESS / path
+        return path.name not in REMADE and not (full.is_dir() and (full / "CACHEDIR.TAG").exists())
+    return path.name != "lock" or path.parts[0] != "connectors"
+
+
+def pack(file):
+    with tarfile.open(file, "w:gz", compresslevel=6) as tar:
+        for folder, names, files in os.walk(EZHARNESS):
+            here = Path(folder).relative_to(EZHARNESS)
+            names[:] = sorted(n for n in names if wanted(here / n))
+            for name in sorted(names) + sorted(f for f in files if wanted(here / f)):
+                path = EZHARNESS / here / name
+                try:
+                    info = tar.gettarinfo(path, str("ezharness" / here / name))
+                    if info is None:  # a socket
+                        continue
+                    if info.islnk():  # Hard links are saved as files.
+                        info.type, info.linkname = tarfile.REGTYPE, ""
+                    if info.isreg():
+                        with open(path, "rb") as f:
+                            # A file may grow or shrink while the bot works on it.
+                            data = f.read()
+                        info.size = len(data)
+                        tar.addfile(info, io.BytesIO(data))
+                    elif info.isdir() or info.issym():
+                        tar.addfile(info)
+                except FileNotFoundError:
+                    pass  # It was just deleted.
+        for path, name in ((GATEWAY, "gateway.service"),):
+            if path.exists():
+                tar.add(path, name)
+
+
+def sha(file):
+    digest = hashlib.sha256()
+    with open(file, "rb") as f:
+        while block := f.read(1 << 20):
+            digest.update(block)
+    return digest.hexdigest()
+
+
+def old(names):
+    """Which backups can go: not those of the last days, nor one a week."""
+    newest = sorted((n for n in names if NAME.fullmatch(n)), reverse=True)
+    days, weeks = {}, {}
+    for n in newest:
+        day = datetime.datetime.strptime(NAME.fullmatch(n)[1], "%Y%m%d").date()
+        days.setdefault(day, n)
+        weeks.setdefault(day.isocalendar()[:2], n)
+    keep = set(list(days.values())[:DAYS]) | set(list(weeks.values())[:WEEKS])
+    return [n for n in newest if n not in keep]
+
+
+def make(settings):
+    to = Path(settings["folder"])
+    password = (OWN / "password").read_text().strip()
+    try:
+        found = drive(to)
+    except OSError as e:
+        raise Problem(f"can't reach {to}: {e.strerror}. Is the drive on and connected?") from None
+    # Otherwise it would quietly end up on this computer's own disk.
+    if found != settings["drive"]:
+        raise Problem(f"{to} isn't on {settings['drive']} right now. Is the drive on and connected?")
+    with tempfile.TemporaryDirectory(prefix="work-", dir=OWN) as work:
+        work = Path(work)
+        plain, check = work / "plain.tar.gz", work / "check.tar.gz"
+        if (EZHARNESS / "memory.sqlite3").exists():
+            ezharness(EZHARNESS, "memory", "backup", work / "memory.sqlite3")
+        pack(work / "files.tar.gz")
+        (work / "about.json").write_text(json.dumps({"format": 1, "time": int(time.time()), "ezharness": str(EZHARNESS)}))
+        with tarfile.open(plain, "w") as tar:
+            for name in ("about.json", "memory.sqlite3", "files.tar.gz"):
+                if (work / name).exists():
+                    tar.add(work / name, name)
+        to.mkdir(exist_ok=True)
+        name = time.strftime("ezharness-%Y%m%d-%H%M%S.tar.gz.gpg")
+        partial = to / f".{name}.part"
+        try:
+            # Encrypted here: nothing readable ever gets to the drive.
+            r = gpg(password, "--symmetric", "--cipher-algo", "AES256", "--s2k-digest-algo", "SHA512", "--s2k-count", "65011712", "--compress-algo", "none",
+                    "--output", work / "sealed", plain, capture_output=True, text=True)
+            if r.returncode != 0:
+                raise Problem(f"gpg failed: {r.stderr.strip()[-300:]}")
+            shutil.copyfile(work / "sealed", partial)
+            with open(partial, "rb+") as f:
+                os.fsync(f.fileno())
+            # What's on the drive is what counts.
+            decrypt(password, partial, check)
+            if sha(check) != sha(plain):
+                raise Problem("the backup isn't the same when it's read back")
+            os.rename(partial, to / name)
+        finally:
+            partial.unlink(missing_ok=True)
+    for n in old(os.listdir(to)):
+        (to / n).unlink()
+    return to / name
+
+
+def run():
+    settings = load("settings.json")
+    if settings is None:
+        raise Problem("backups aren't set up. Run ./backup setup FOLDER")
+    with open(OWN / "lock", "w") as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            raise Problem("a backup is being made already") from None
+        file = make(settings)
+        save("last.json", {"time": int(time.time()), "file": str(file)})
+    print(f"Backed up to {file} ({file.stat().st_size / 1e6:.1f} MB). It was read back and opens.")
+
+
+def new_password():
+    print("Choose a password for the backups. Nobody can open them without it, so\n"
+          "put it in your password manager now. You'd need it on a new computer.\n")
+    while True:
+        password = getpass.getpass(f"Password (at least {MIN_PASSWORD} characters): ").strip()
+        if len(password) < MIN_PASSWORD:
+            print("That's too short.")
+        elif getpass.getpass("The same again: ").strip() != password:
+            print("Those weren't the same.")
+        else:
+            return password
+
+
+def systemctl(*args):
+    r = subprocess.run(["systemctl", "--user", *args], capture_output=True, text=True)
+    if r.returncode != 0:
+        raise Problem(f"systemctl {' '.join(args)} failed: {r.stderr.strip()}")
+
+
+def setup(folder):
+    to = Path(folder).expanduser().absolute()
+    if not EZHARNESS.is_dir():
+        raise Problem(f"there's nothing to back up: {EZHARNESS} isn't there")
+    if not to.parent.is_dir():
+        raise Problem(f"{to.parent} isn't there. Is the drive on and connected?")
+    if to.resolve().is_relative_to(EZHARNESS.resolve()):
+        raise Problem("choose a folder outside ezharness's own")
+    if to.exists() and not to.is_dir():
+        raise Problem(f"{to} isn't a folder")
+    if drive(to.parent) == drive(EZHARNESS):
+        print("Careful: that's on the same disk as ezharness. If the disk dies, the backups go with it.\n")
+    if not sys.stdin.isatty():
+        raise Problem("run this in a terminal, to choose a password")
+    OWN.mkdir(mode=0o700, exist_ok=True)
+    if not (OWN / "password").exists() or input("Keep the password you chose before? [Y/n] ").strip().lower() in ("n", "no"):
+        password = new_password()
+        with private(OWN / "password") as f:
+            f.write(password + "\n")
+    to.mkdir(exist_ok=True)
+    save("settings.json", {"folder": str(to), "drive": drive(to)})
+    # A copy, so that it doesn't change with the source code.
+    if Path(__file__).resolve() != (OWN / "backup").resolve():
+        shutil.copyfile(__file__, OWN / ".backup")
+        (OWN / ".backup").chmod(0o700)
+        os.replace(OWN / ".backup", OWN / "backup")
+    run()
+    UNITS.mkdir(parents=True, exist_ok=True)
+    home = f"Environment=EZHARNESS_HOME={EZHARNESS}\n" if EZHARNESS != HOME / ".ezharness" else ""
+    (UNITS / "ezharness-backup.service").write_text(
+        f"[Unit]\nDescription=ezharness backup\n\n[Service]\nType=oneshot\n{home}ExecStart=/usr/bin/python3 -I {OWN}/backup run\n")
+    (UNITS / "ezharness-backup.timer").write_text(
+        "[Unit]\nDescription=ezharness backup every night\n\n[Timer]\nOnCalendar=*-*-* 03:30:00\n# If the computer was off then, as soon as it's on.\nPersistent=true\n\n[Install]\nWantedBy=timers.target\n")
+    systemctl("daemon-reload")
+    systemctl("enable", "--now", "ezharness-backup.timer")
+    print("From now on, there's one every night at 3:30. `ezharness doctor` says if they stop working.")
+
+
+def off():
+    systemctl("disable", "--now", "ezharness-backup.timer")
+    (OWN / "settings.json").unlink(missing_ok=True)
+    print("No more backups. Those you have stay where they are.")
+
+
+def restore(file):
+    file = Path(file).expanduser().absolute()
+    if not file.is_file():
+        raise Problem(f"{file} isn't there")
+    if EZHARNESS.exists() and any(EZHARNESS.iterdir()):
+        raise Problem(f"{EZHARNESS} has something in it, and it would be lost. Stop the bot and move that folder away first")
+    password = getpass.getpass("The password of the backups: ").strip()
+    EZHARNESS.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix=".ezharness-restore-", dir=EZHARNESS.parent) as work:
+        work = Path(work)
+        decrypt(password, file, work / "plain")
+        with tarfile.open(work / "plain") as tar:
+            tar.extractall(work, filter="data")
+        about = json.loads((work / "about.json").read_text())
+        if about["format"] != 1:
+            raise Problem("this backup is from a newer version. Use the ./backup that came with it")
+        # Reminders and memory go by the workspace's full path.
+        if about["ezharness"] != str(EZHARNESS):
+            raise Problem(f"ezharness was in {about['ezharness']}, and here it would be in {EZHARNESS}. Use the same user name, or set EZHARNESS_HOME to that")
+        with tarfile.open(work / "files.tar.gz") as tar:
+            tar.extractall(work / "files", filter="tar")
+        home = work / "files/ezharness"
+        home.chmod(0o700)
+        if (work / "memory.sqlite3").exists():
+            ezharness(home, "memory", "restore", work / "memory.sqlite3")
+        if EZHARNESS.exists():
+            EZHARNESS.rmdir()
+        home.rename(EZHARNESS)
+        service = work / "files/gateway.service"
+        if service.exists() and not GATEWAY.exists():
+            UNITS.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(service, GATEWAY)
+    made = datetime.datetime.fromtimestamp(about["time"]).strftime("%d %B %Y at %H:%M")
+    print(f"""
+Restored what ezharness had on {made}.
+
+Next, for the bot:
+  1. ezharness-matrix login --homeserver YOUR.SERVER --user THE-BOT
+  2. ezharness-matrix verify @YOU:YOUR.SERVER   (compare emojis with your phone)
+  3. systemctl --user daemon-reload
+     systemctl --user enable --now ezharness-gateway
+  4. loginctl enable-linger   (so it runs while you're logged out)
+
+Voice and the memory's search models have to be set up again, and so do these
+backups: ./backup setup FOLDER. All of it: docs/recovery.md""")
+
+
+def main():
+    os.umask(0o077)
+    commands = {"setup": (setup, 1), "run": (run, 0), "restore": (restore, 1), "off": (off, 0)}
+    command, count = commands.get(sys.argv[1] if len(sys.argv) > 1 else "", (None, 0))
+    if command is None or len(sys.argv) - 2 != count:
+        print(__doc__)
+        return 2
+    try:
+        command(*sys.argv[2:])
+    except (Problem, OSError, subprocess.SubprocessError, tarfile.TarError) as e:
+        print(f"backup: {e}", file=sys.stderr)
+        return 1
+    except (KeyboardInterrupt, EOFError):
+        print("\nbackup: stopped", file=sys.stderr)
+        return 130
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

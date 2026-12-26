@@ -1,0 +1,23 @@
+{
+  "name": "documents",
+  "version": "1.0",
+  "description": "Read PDF, Word, Excel and PowerPoint files",
+  "tools": [
+    {
+      "name": "read",
+      "description": "Read a PDF (also a scan), Word, Excel or PowerPoint file in the workspace",
+      "run": "read.py",
+      "input": {
+        "type": "object",
+        "properties": {
+          "path": {"type": "string", "description": "The file, relative to the workspace"},
+          "pages": {"type": "string", "description": "PDF: only these pages, like 3 or 2-5. A scan is read 10 pages at a time"},
+          "sheet": {"type": "string", "description": "Excel: only the sheet with this name"}
+        },
+        "required": ["path"]
+      },
+      "access": "workspace",
+      "timeout": 180
+    }
+  ]
+}

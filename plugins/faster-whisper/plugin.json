@@ -1,0 +1,6 @@
+{
+  "name": "faster-whisper",
+  "version": "1.0",
+  "description": "Transcribe Matrix voice notes locally with faster-whisper, kept loaded (a model folder, and a Python environment folder)",
+  "transcriber": {"run": "transcribe.py", "warm": true}
+}

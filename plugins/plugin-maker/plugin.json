@@ -1,0 +1,6 @@
+{
+  "name": "plugin-maker",
+  "version": "1.0",
+  "description": "Teaches your agent to make plugins, such as voice apps from a program you like",
+  "skills": "skills"
+}

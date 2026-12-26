@@ -1,0 +1,6 @@
+{
+  "name": "mem0",
+  "version": "1.0",
+  "description": "Mem0 as another memory: it keeps what matters from your conversations, in your Mem0 account",
+  "memory": {"run": "memory.py", "access": "network", "timeout": 300}
+}

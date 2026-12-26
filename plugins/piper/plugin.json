@@ -1,0 +1,6 @@
+{
+  "name": "piper",
+  "version": "1.0",
+  "description": "Read answers aloud locally with Piper (a voice folder, and a Python environment folder)",
+  "speaker": "speak.py"
+}

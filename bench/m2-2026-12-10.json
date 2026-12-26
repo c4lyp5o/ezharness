@@ -1,0 +1,92 @@
+{
+  "historical_replay": {
+    "estimated_input_tokens_by_max_tool_chars": {
+      "4000": 474749,
+      "6000": 597599
+    },
+    "fixed_input_tokens_per_round": 3844,
+    "method": "cumulative message JSON bytes calibrated to recorded session input",
+    "recorded_cache_tokens": null,
+    "recorded_input_tokens": 1139978,
+    "rounds": 23
+  },
+  "measurement_date": "2026-12-10",
+  "regression": {
+    "binary": {
+      "binary_bytes": 98015176,
+      "build_profile": "external",
+      "sha256": "96a4ed1dd63b0c6c2ad133da54ab2443c8c6227765d8c7b41fbe40e1b0f1af90",
+      "version": "ezharness 0.2.0",
+      "warm_version_p95_ms": 2.4189340183511376
+    },
+    "comparison": {
+      "claude_budget_usd_per_trial": null,
+      "claude_custom_endpoint": false,
+      "claude_model": null,
+      "claude_version": null,
+      "concurrent_trials": 3,
+      "effort": "low",
+      "ez_max_tool_rounds": 12,
+      "ez_model": "vscode",
+      "ez_reply_limit_tokens": 1024,
+      "scope": "ezharness only",
+      "timeout_secs": 45.0
+    },
+    "reported_cached_input_tokens": 517028,
+    "reported_input_tokens": 678627,
+    "reported_output_tokens": 21688,
+    "reported_uncached_input_tokens": 161599,
+    "summary": {
+      "attempts": 36,
+      "p50_seconds": 5.942,
+      "p95_seconds": 14.3362,
+      "reported_usd": null,
+      "successes": 36,
+      "tasks_passing_every_trial": 12,
+      "tokens_per_success": 19453.194444444445,
+      "tokens_reported_for": 36,
+      "total_reported_tokens": 700315,
+      "usd_per_success": null
+    }
+  },
+  "release_resources": {
+    "binary": {
+      "binary_bytes": 9344464,
+      "build_profile": "release",
+      "sha256": "c5f5d814617e792da3823036172b9f893a94f3ee463dc8f7f1bc68cf99ddaf4e",
+      "version": "ezharness 0.2.0",
+      "warm_version_p95_ms": 1.7579959821887314
+    },
+    "scorecard": {
+      "binary_bytes": 9344464,
+      "core_crates": 133,
+      "fixed_prompt_tokens": {
+        "no_plugins": 3826,
+        "ten_sample_skill_plugins": 3983
+      },
+      "gateway_rss_bytes": 5332992,
+      "warm_version_p95_ms": 1.7579959821887314
+    }
+  },
+  "release_web_probe": {
+    "input_tokens": 18647,
+    "output_tokens": 461,
+    "passed": true,
+    "tool_result_bytes": {
+      "grep": 351,
+      "read_file": 315,
+      "web_fetch": 5805
+    },
+    "tool_sequence": [
+      "web_fetch",
+      "grep",
+      "read_file"
+    ]
+  },
+  "schema_version": 1,
+  "summary_model_trial": {
+    "adopted": false,
+    "http_status": 429,
+    "model": "openai/gpt-4.1-mini"
+  }
+}

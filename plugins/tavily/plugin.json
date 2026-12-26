@@ -1,0 +1,24 @@
+{
+  "name": "tavily",
+  "version": "1.0",
+  "description": "Search the web with Tavily",
+  "tools": [
+    {
+      "name": "search",
+      "description": "Search the web. Give it a `query`; you get titles, links and excerpts",
+      "run": "search.py",
+      "input": {
+        "type": "object",
+        "properties": {
+          "query": {"type": "string", "description": "What to look for"},
+          "results": {"type": "integer", "description": "How many, 1-10 (default 5)"},
+          "recent": {"type": "string", "enum": ["day", "week", "month", "year"], "description": "Only pages from the last …"},
+          "sites": {"type": "array", "items": {"type": "string"}, "description": "Only these sites, like example.com"}
+        },
+        "required": ["query"]
+      },
+      "access": "network",
+      "timeout": 40
+    }
+  ]
+}

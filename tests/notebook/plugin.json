@@ -1,0 +1,5 @@
+{
+  "name": "notebook",
+  "description": "Keeps what you said, word for word, and finds it by its words. An example of a memory plugin.",
+  "memory": {"run": "memory.py", "access": "none", "timeout": 20}
+}

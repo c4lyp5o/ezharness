@@ -1,0 +1,6 @@
+{
+  "name": "vosk",
+  "version": "1.0",
+  "description": "Transcribe Matrix voice notes locally with Vosk (a model folder, and a Python environment folder)",
+  "transcriber": "transcribe.py"
+}
