@@ -236,6 +236,26 @@ fn a_memory_backup_leaves_no_project_folder() {
     assert!(!fixture.0.join("profile/projects").exists());
 }
 
+/// Their files end in `.exe` on Windows.
+#[test]
+fn doctor_finds_the_connector_and_other_programs_on_path() {
+    let dir = std::env::temp_dir().join(format!("ezh-doctor-path-{}", std::process::id()));
+    fs::create_dir_all(dir.join("workspace")).unwrap();
+    fs::create_dir_all(dir.join("bin")).unwrap();
+    let fixture = Fixture(dir);
+    let bin = fixture.0.join("bin");
+    for program in ["ezharness-matrix", "ffmpeg"] {
+        fs::copy(env!("CARGO_BIN_EXE_ezharness"), bin.join(format!("{program}{}", std::env::consts::EXE_SUFFIX))).unwrap();
+    }
+
+    let output = fixture.command().env("PATH", &bin).args(["--sandbox", "off", "doctor", "--json"]).output().unwrap();
+
+    let report = json(&output);
+    assert_eq!(check(&report, "connector")["status"], "ok");
+    assert_eq!(check(&report, "ffmpeg")["status"], "ok");
+    assert_eq!(check(&report, "tesseract")["status"], "optional");
+}
+
 #[cfg(unix)]
 #[test]
 fn a_home_behind_a_link_works_from_the_first_start() {

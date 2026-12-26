@@ -62,6 +62,7 @@ New since 0.6: your agent can use your Android phone, and a web browser of its o
 - A long task no longer ends when a provider refuses one request that it would take a moment
   later. If the model already answered in that turn, ezharness tries twice more.
 - The nightly backup no longer leaves an empty folder in `~/.ezharness/projects/` each time.
+- On Windows, `ezharness gateway` finds `ezharness-matrix.exe` next to it. Doctor finds it too, and `ffmpeg` and the others.
 - On Windows, `ezharness-matrix login` says why a login failed. It said that it couldn't remove a folder.
 - ezharness starts when your home folder is behind a link, as on systems where `/home` leads to `/var/home`. It said
   `unable to open database file`.

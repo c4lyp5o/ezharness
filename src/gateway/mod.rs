@@ -1641,8 +1641,10 @@ pub(crate) fn find_connector(wanted: Option<PathBuf>) -> Result<PathBuf, String>
     if let Some(p) = wanted {
         return p.real().map_err(|e| format!("connector {}: {e}", p.display()));
     }
-    let beside = std::env::current_exe().ok().and_then(|me| me.parent().map(|d| d.join(CONNECTOR)));
-    let on_path = std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default()).map(|d| d.join(CONNECTOR)).collect::<Vec<_>>();
+    // With `.exe` on Windows.
+    let file = format!("{CONNECTOR}{}", std::env::consts::EXE_SUFFIX);
+    let beside = std::env::current_exe().ok().and_then(|me| me.parent().map(|d| d.join(&file)));
+    let on_path = std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default()).map(|d| d.join(&file)).collect::<Vec<_>>();
     beside
         .into_iter()
         .chain(on_path)

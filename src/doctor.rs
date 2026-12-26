@@ -376,7 +376,8 @@ fn backup(home: &Path) -> (&'static str, &'static str) {
 }
 
 fn on_path(program: &str) -> bool {
-    std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default()).any(|p| executable(&p.join(program)))
+    let file = format!("{program}{}", std::env::consts::EXE_SUFFIX);
+    std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default()).any(|p| executable(&p.join(&file)))
 }
 
 fn executable(path: &Path) -> bool {
