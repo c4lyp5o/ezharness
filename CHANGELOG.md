@@ -5,7 +5,7 @@ and versions follow [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
-## [1.0.0] - 2026-12-26
+## [1.0.0] - 2026-12-27
 
 The first stable release. ezharness is an AI assistant that works on your own computer: give it a folder and a task,
 and it reads and writes files, runs commands and reads web pages until it's done. New here? Follow the
