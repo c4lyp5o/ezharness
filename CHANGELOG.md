@@ -26,6 +26,8 @@ New since 0.6: your agent can use your Android phone, and a web browser of its o
   - On its live page you watch that browser, stop it, or take over and sign in to a site yourself. Your agent can't
     see the browser while you have it, and never gets your password. [Open it](docs/live-browser.md)
 - **A name of your choice.** `/soul name Nova` renames your agent. [Make it yours](README.md#make-it-yours)
+- **A download for Windows.** The release has a zip with the built programs for Intel and AMD PCs, so you don't need Rust or
+  Git to install. [Use ezharness on Windows](docs/windows.md)
 - `/yolo` turns on full access in one step, like `/permissions full yes`. In chat it's `!yolo`.
 - An MCP server of a plugin can ask for `web` access: public sites, but not your own computer or network.
 - Your agent sees pictures that MCP tools answer with.

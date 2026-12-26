@@ -6,16 +6,41 @@ does. ezharness is newer on Windows than on Linux, and less tested.
 
 ## What you need
 
-- [Rust](https://rustup.rs) 1.96 or newer. Its installer offers the Visual Studio build tools
-  that Rust needs. Say yes.
-- [Git for Windows](https://git-scm.com/download/win).
+- A PC with an Intel or AMD processor. ezharness isn't tested on ARM PCs.
 - An AI model and its key. [Where to get one](../README.md#3-connect-a-model)
 
 ## 1. Install it
 
-Open PowerShell, then get ezharness and install it. This builds it, puts it in
-`%LOCALAPPDATA%\Programs\ezharness`, and adds that folder to your PATH. The first build takes
-a few minutes.
+Open PowerShell. This downloads ezharness into your Downloads folder and unpacks it.
+
+```powershell
+cd $HOME\Downloads
+curl.exe -fLO https://github.com/c4lyp5o/ezharness/releases/download/v1.0.0/ezharness_v1.0.0_windows_x86_64.zip
+Expand-Archive ezharness_v1.0.0_windows_x86_64.zip .
+```
+
+Then install it. This puts it in `%LOCALAPPDATA%\Programs\ezharness`, and adds that folder to your PATH.
+
+```powershell
+.\ezharness_v1.0.0_windows_x86_64\install.cmd
+```
+
+You should see `Installed ezharness 1.0.0 in …`. Then open a new PowerShell, so it finds
+`ezharness`.
+
+To update, do the same with the newest zip from the
+[releases page](https://github.com/c4lyp5o/ezharness/releases). To go back to the copy before, run
+`install.cmd rollback` in the same way.
+
+**Did you download the zip with your web browser?** Windows may then warn about an unknown publisher,
+because the programs aren't signed. To check your zip first, run `Get-FileHash` on it, and compare the
+result with its line in the release's `SHA256SUMS`. If they match, choose **More info**, then **Run anyway**.
+
+### Or build it yourself
+
+Get [Rust](https://rustup.rs) 1.96 or newer, and [Git for Windows](https://git-scm.com/download/win).
+Rust's installer offers the Visual Studio build tools that it needs. Say yes. Then open a new
+PowerShell. The first build takes a few minutes.
 
 ```powershell
 git clone https://github.com/c4lyp5o/ezharness
@@ -23,11 +48,7 @@ cd ezharness
 .\install.cmd
 ```
 
-You should see `Installed ezharness 1.0.0 in …`. Then open a new PowerShell, so it finds
-`ezharness`.
-
-To update, run `git pull`, then `.\install.cmd` again. `.\install.cmd rollback` goes back to
-the copy before.
+To update, run `git pull`, then `.\install.cmd` again.
 
 ## 2. Tell it about your model
 
@@ -78,6 +99,7 @@ ezharness -C C:\Users\you\my-app
 | Folder lists | `EZHARNESS_SANDBOX` separates folders with `;`, not `:`. |
 | Local memory search models | Linux only. Text search works. |
 | Messaging and voice | Tested on Linux only. |
+| Plugins from a Git address | They need [Git for Windows](https://git-scm.com/download/win). |
 
 ## Not working?
 
@@ -85,6 +107,7 @@ ezharness -C C:\Users\you\my-app
 |---|---|
 | ``linker `link.exe` not found`` while building | Install the Visual Studio build tools with "Desktop development with C++", then build again. |
 | `ezharness needs Rust` or `needs Git for Windows` | Install what it names, open a new PowerShell, and run `.\install.cmd` again. |
+| `install.ps1 is missing` or `Unpack the whole zip` | Unpack the whole zip into a folder, then run the `install.cmd` in that folder. |
 | `can't replace …ezharness.exe` | ezharness is still running somewhere. Close it, then run `.\install.cmd` again. |
 | `ezharness` isn't found after installing | Open a new PowerShell: the old one has the PATH from before. |
 | `model_connection` isn't `ok` | Check the three lines in `.ezharness\.env`. See [Check your setup](doctor.md). |

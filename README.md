@@ -520,7 +520,7 @@ The docs describe the version they ship with. Coming from an older one? See
 | Document | Contents |
 |---|---|
 | [docs/install.md](docs/install.md) | Install, update, try a build on the side, roll back |
-| [docs/windows.md](docs/windows.md) | Build and run ezharness on Windows, and what works differently there |
+| [docs/windows.md](docs/windows.md) | Install and run ezharness on Windows, and what works differently there |
 | [docs/browser.md](docs/browser.md) | Start the local browser interface, approve actions, and view artifacts |
 | [docs/doctor.md](docs/doctor.md) | Check your setup, and what Doctor's report means |
 | [docs/auto-mode.md](docs/auto-mode.md) | The three modes, and the safety check that answers for you in auto mode |

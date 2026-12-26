@@ -1,10 +1,10 @@
 # Every push to development or master runs the tests. A tag vX.Y.Z also builds
-# both programs for Linux and publishes them as a GitHub release, with the
+# both programs for Linux and Windows and publishes them as a GitHub release, with the
 # CHANGELOG section as its notes. The tag must match Cargo.toml's version.
 # Started by hand, it builds both programs too, but publishes nothing: a way to
 # try the builds before tagging.
 #
-# The builds run on Ubuntu 22.04 so the binaries need glibc 2.35 or newer,
+# The Linux builds run on Ubuntu 22.04 so the binaries need glibc 2.35 or newer,
 # not the newest. They link only libc: ONNX Runtime, for memory search, is
 # loaded at run time from the model folder.
 name: publish
@@ -83,8 +83,55 @@ jobs:
           name: linux-${{ matrix.arch }}
           path: dist/*.tar.gz
 
+  build-windows:
+    needs: [version, test]
+    if: github.ref_type == 'tag' || github.event_name == 'workflow_dispatch'
+    runs-on: windows-latest
+    steps:
+      - name: 🧾 Checkout source
+        uses: actions/checkout@v5
+
+      - name: 🦀 Rust
+        run: |
+          rustup toolchain install stable --profile minimal
+          rustup default stable
+
+      - name: 🛠️ Build
+        env:
+          # Without it, the programs need Microsoft's Visual C++ files, which a new PC may not have.
+          RUSTFLAGS: -C target-feature=+crt-static
+        run: cargo build --locked --release --workspace --bins
+
+      - name: 📦 Archive
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $name = "ezharness_v${{ needs.version.outputs.version }}_windows_x86_64"
+          New-Item -ItemType Directory "dist\$name" | Out-Null
+          Copy-Item target\release\ezharness.exe, target\release\ezharness-matrix.exe, install.cmd, install.ps1, env.example, README.md, LICENSE, CHANGELOG.md "dist\$name"
+          foreach ($exe in Get-ChildItem "dist\$name\*.exe") {
+            if (Select-String -Path $exe -Pattern 'VCRUNTIME\d+|MSVCP\d+' -Quiet) { throw "$exe needs the Visual C++ files" }
+          }
+          Compress-Archive "dist\$name" "dist\$name.zip"
+
+      - name: 🧪 Install from the archive
+        run: |
+          $ErrorActionPreference = 'Stop'
+          Expand-Archive dist\*.zip "$env:RUNNER_TEMP\unpacked"
+          $installer = Get-ChildItem "$env:RUNNER_TEMP\unpacked\*\install.cmd"
+          & $installer -Dir "$env:RUNNER_TEMP\installed"
+          if ($LASTEXITCODE) { throw 'the install failed' }
+          foreach ($p in 'ezharness', 'ezharness-matrix') {
+            & "$env:RUNNER_TEMP\installed\$p.exe" --version
+            if ($LASTEXITCODE) { throw "$p doesn't start" }
+          }
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows-x86_64
+          path: dist/*.zip
+
   release:
-    needs: [version, build]
+    needs: [version, build, build-windows]
     if: github.ref_type == 'tag'
     runs-on: ubuntu-latest
     permissions:
@@ -106,7 +153,7 @@ jobs:
           # On the release page, a link to a file here needs its whole address.
           sed -i -E "s#\]\((docs/|README|DEVELOPER|CHANGELOG)#](https://github.com/${{ github.repository }}/blob/v$v/\1#g" release-notes.md
           test -s release-notes.md || echo "See CHANGELOG.md." > release-notes.md
-          (cd dist && sha256sum *.tar.gz > SHA256SUMS)
+          (cd dist && sha256sum *.tar.gz *.zip > SHA256SUMS)
           cat dist/SHA256SUMS
 
       - name: 📦 GitHub release

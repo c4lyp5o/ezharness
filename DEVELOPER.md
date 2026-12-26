@@ -150,10 +150,11 @@ A release, only with the owner's OK:
 2. Set `version` in `Cargo.toml`. Change the connector's version in
    `connectors/matrix/Cargo.toml` only if the connector changed.
 3. In `CHANGELOG.md`, move `[Unreleased]` under `## [x.y.z] - YYYY-MM-DD`.
+   Put the new version in the download names in `docs/windows.md` and `docs/phone.md`.
 4. Merge `development` into `master` and push it. To try the builds first, run
    `gh workflow run publish.yml --ref master`: it publishes nothing. Then tag it `vx.y.z`.
 5. Push the tag. GitHub Actions (`.github/workflows/publish.yml`) runs the checks,
-   builds both programs for Linux on x86-64 and ARM64, and publishes the release with its
+   builds both programs for Linux on x86-64 and ARM64 and for Windows on x86-64, and publishes the release with its
    `CHANGELOG.md` section and `SHA256SUMS`. A tag that doesn't match `Cargo.toml` stops it.
 6. Add the phone app, built from the same tag and signed with the release key. Then try the README's quick start on a
    clean computer.
