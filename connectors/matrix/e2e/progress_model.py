@@ -26,7 +26,16 @@ class Model(BaseHTTPRequestHandler):
             call = {"command": "echo ALONE-YES", "outside": True}
         elif last["role"] == "tool" and text.startswith("$ echo ALONE-YES"):
             call = {"command": "echo ALONE-NO", "outside": True}
-        if call:
+        listed = any("leave something on the list" in str(m.get("content")) for m in payload["messages"])
+        if last["role"] == "user" and "leave something on the list" in lines:
+            todos = {"todos": [{"content": "Ask the owner", "status": "pending"}]}
+            delta = {"tool_calls": [{"index": 0, "id": "fixture-list", "type": "function",
+                                     "function": {"name": "todo", "arguments": json.dumps(todos)}}]}
+            finish = "tool_calls"
+        elif listed:
+            delta = {"content": "REPORT-TWO" if "Your task list still has" in text else "REPORT-ONE"}
+            finish = "stop"
+        elif call:
             delta = {"tool_calls": [{
                 "index": 0, "id": f"fixture-{action or len(payload['messages'])}", "type": "function",
                 "function": {"name": "shell", "arguments": json.dumps(call)},

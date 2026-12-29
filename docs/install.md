@@ -118,7 +118,8 @@ This switches both programs back to the release before.
 ```
 
 Use the same `--bin-dir` if you installed somewhere else. Chats, jobs, settings and the Matrix
-login stay where they are. A version from before memory doesn't see newer conversations,
+login stay where they are. Going back to 1.0? [Cancel your host jobs
+first](upgrading.md#go-back-to-10). A version from before memory doesn't see newer conversations,
 unless you [export them first](upgrading.md#go-back-to-02).
 
 You should see `Restored` with the previous release ID. Run

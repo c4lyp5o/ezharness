@@ -17,7 +17,7 @@ use matrix_sdk::ruma::events::reaction::ReactionEventContent;
 use matrix_sdk::ruma::events::relation::Annotation;
 use matrix_sdk::ruma::events::room::member::MembershipState;
 use matrix_sdk::ruma::events::room::message::{MessageType, OriginalSyncRoomMessageEvent, Relation, RoomMessageEventContent, TextMessageEventContent};
-use matrix_sdk::ruma::{OwnedEventId, OwnedUserId, UserId};
+use matrix_sdk::ruma::{OwnedEventId, OwnedRoomId, OwnedUserId, UserId};
 use matrix_sdk::{Client, Room};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command};
@@ -28,6 +28,7 @@ use tokio::sync::mpsc;
 #[derive(Debug, Clone)]
 struct Seen {
     id: OwnedEventId,
+    room: OwnedRoomId,
     body: String,
     notice: bool,
     edit: bool,
@@ -189,7 +190,7 @@ async fn run(t: &mut Tester, tx: mpsc::UnboundedSender<Seen>) -> Result<()> {
     t.start_gateway()?;
     let alice = login(&t.hs, &t.work, "alice", true).await?;
     let bot = t.bot.clone();
-    alice.add_event_handler(move |ev: OriginalSyncRoomMessageEvent, client: Client, info: Option<EncryptionInfo>| {
+    alice.add_event_handler(move |ev: OriginalSyncRoomMessageEvent, client: Client, info: Option<EncryptionInfo>, room: Room| {
         let tx = tx.clone();
         let bot = bot.clone();
         async move {
@@ -219,7 +220,7 @@ async fn run(t: &mut Tester, tx: mpsc::UnboundedSender<Seen>) -> Result<()> {
                 }
                 _ => return,
             };
-            let _ = tx.send(Seen { id: ev.event_id.clone(), body, notice, edit, replaces, thread, encrypted: info.is_some() });
+            let _ = tx.send(Seen { id: ev.event_id.clone(), room: room.room_id().to_owned(), body, notice, edit, replaces, thread, encrypted: info.is_some() });
         }
     });
 
@@ -714,6 +715,37 @@ async fn run_progress(t: &mut Tester, alice: &Client, room: &Room) -> Result<()>
     let checks = std::fs::read_to_string(t.work.join("home/checks.log"))?;
     anyhow::ensure!(checks.contains("\"said\":\"yes\"") && checks.contains("\"said\":\"no\"") && checks.lines().count() == 2, "checks: {checks}");
     t.pass("in Auto mode, a task goes on after a crash, and the safety check answers instead of the user");
+
+    // Something is left on its list, so it's asked to go on, and reports again.
+    let previous = t.history.len();
+    send(room, "leave something on the list").await?;
+    let report = |m: &Seen| !m.edit && !m.notice && m.body.contains("REPORT-");
+    let last = t.expect("the last report", 60, report).await?;
+    t.expect_none("another report", 8, report).await?;
+    let reports = t.history[previous..].iter().filter(|m| report(m)).count();
+    anyhow::ensure!(last.encrypted && last.body == "REPORT-TWO" && reports == 1, "{reports} reports, the last: {}", last.body);
+    t.pass("a task that's asked to go on sends one report");
+
+    let script = t.work.join("check.sh");
+    std::fs::write(&script, "echo HOST-JOB-SAYS-HI\n")?;
+    let says_hi = |m: &Seen| m.encrypted && m.body.contains("HOST-JOB-SAYS-HI");
+    send(room, &format!("!jobs host every 6h /bin/sh {}", script.display())).await?;
+    t.expect("the host job", 60, |m| m.encrypted && m.body.contains("#1")).await?;
+    send(room, "!jobs run 1").await?;
+    let here = room.room_id();
+    t.expect("the job's message in the first room", 60, |m| says_hi(m) && m.room == here).await?;
+    let second = alice.create_dm(&t.bot).await?;
+    let there = second.room_id();
+    t.expect("the greeting in the second room", 60, |m| m.room == there && m.body.contains("Hi, I'm")).await?;
+    send(&second, "!jobs move all").await?;
+    t.expect("the move", 60, |m| m.encrypted && m.room == there && m.body.contains("Moved here:")).await?;
+    send(room, "!jobs run 1").await?;
+    t.expect("that it replies elsewhere", 60, |m| m.room == here && m.body.contains("in the room it replies in")).await?;
+    let hi = t.expect("the job's message", 60, says_hi).await?;
+    anyhow::ensure!(hi.room == there, "the job still replies in the first room");
+    send(room, "!jobs cancel 1").await?;
+    t.expect("the cancellation", 60, |m| m.room == here && m.body.contains("Cancelled job #1")).await?;
+    t.pass("a host job moves to another encrypted room of its owner, who manages it from both");
     Ok(())
 }
 

@@ -122,6 +122,14 @@ ezharness -C ~/my-workspace memory import 20261210-031502-ab12
 
 From then on, your terminal and your linked private chat know them.
 
+## Go back to 1.0
+
+1.0 can't read host jobs. While there is one, none of your jobs run there. A paused job runs again.
+
+1. Send `!jobs` in your encrypted chat. Host jobs have `host:` in their line.
+2. Cancel each one by its number, like `!jobs cancel 1`.
+3. [Roll back](install.md#roll-back).
+
 ## Go back to 0.2
 
 0.2 doesn't read memory. Export each conversation you want to go on with, into the folder 0.2

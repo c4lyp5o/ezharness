@@ -270,8 +270,8 @@ went well and printed nothing.
   message about that: `!jobs history 1` shows `stopped`, and the job runs again at its next time.
 - **The job store is trusted.** `jobs.json` holds what will be executed: anyone who can write
   to it can run code as the gateway's user. Keep its directory private.
-- **Downgrading.** An ezharness older than this release can't read a job store that holds
-  interval or host jobs. Cancel them before you roll back.
+- **Downgrading.** An ezharness older than 1.1 can't read a job store that holds interval or host jobs, so no job
+  runs there. [Cancel them before you roll back](upgrading.md#go-back-to-10).
 
 ## Update or roll back the gateway
 

@@ -5,10 +5,11 @@ and versions follow [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
-## [1.1.0] - 2026-12-29
+## [1.1.0] - 2026-12-30
 
 Your own scripts can run on a schedule, and backups are smaller. If you use the nightly backup,
 [set it up again](docs/upgrading.md#from-10-to-11-smaller-backups): it no longer has the files in your workspace.
+Going back to 1.0 later? [Cancel your host jobs first](docs/upgrading.md#go-back-to-10).
 
 ### Added
 
@@ -30,9 +31,8 @@ Your own scripts can run on a schedule, and backups are smaller. If you use the 
 - **Smaller backups.** The nightly backup has your chats, memory, settings, plugins and skills, and packs the memory.
   It no longer has the files in your workspace, the agent's scratch files, the browser's logins or the phone's
   connection. To get it, [set the backup up again](docs/upgrading.md#from-10-to-11-smaller-backups).
-
-- Scheduled times are in your computer's own time zone. The line after each reply leaves out what your model's server
-  didn't report. `ezharness memory --help` explains each command.
+- Scheduled times are in your computer's own time zone. The line after each reply leaves out cache and reasoning
+  counts that your model's server didn't report. `ezharness memory --help` explains each command.
 
 ### Fixed
 
