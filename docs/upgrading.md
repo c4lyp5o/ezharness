@@ -3,7 +3,7 @@
 Install the new version the usual way ([update](install.md#update)), then do what applies to you
 below. Each section names the version it's about.
 
-## From 1.0: smaller backups
+## From 1.0 to 1.1: smaller backups
 
 Backups now have your chats, memory, settings, plugins and skills. They no longer have the files in your workspace,
 the agent's scratch files, the browser's logins or the phone's connection. **Copy what you need from

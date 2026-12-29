@@ -8,7 +8,7 @@ You need:
 - ezharness on a Linux computer, with Python 3 and OpenSSL
 - a phone with Android 11 or newer
 - both on the same network, or on the same VPN when you're away
-- the ezharness app for Android: `ezharness-1.0.0.apk` on the
+- the ezharness app for Android: `ezharness-1.1.0.apk` on the
   [releases page](https://github.com/c4lyp5o/ezharness/releases). Or [build it yourself](../DEVELOPER.md#the-android-app)
 
 **What's on the screen goes to your AI model**, as text or as a picture. Don't allow apps you wouldn't want it to see,

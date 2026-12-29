@@ -15,17 +15,17 @@ Open PowerShell. This downloads ezharness into your Downloads folder and unpacks
 
 ```powershell
 cd $HOME\Downloads
-curl.exe -fLO https://github.com/c4lyp5o/ezharness/releases/download/v1.0.0/ezharness_v1.0.0_windows_x86_64.zip
-Expand-Archive ezharness_v1.0.0_windows_x86_64.zip .
+curl.exe -fLO https://github.com/c4lyp5o/ezharness/releases/download/v1.1.0/ezharness_v1.1.0_windows_x86_64.zip
+Expand-Archive ezharness_v1.1.0_windows_x86_64.zip .
 ```
 
 Then install it. This puts it in `%LOCALAPPDATA%\Programs\ezharness`, and adds that folder to your PATH.
 
 ```powershell
-.\ezharness_v1.0.0_windows_x86_64\install.cmd
+.\ezharness_v1.1.0_windows_x86_64\install.cmd
 ```
 
-You should see `Installed ezharness 1.0.0 in …`. Then open a new PowerShell, so it finds
+You should see `Installed ezharness 1.1.0 in …`. Then open a new PowerShell, so it finds
 `ezharness`.
 
 To update, do the same with the newest zip from the

@@ -52,7 +52,7 @@ This takes about a minute. It needs x86-64 or ARM64, and Ubuntu 22.04, Debian 12
 It comes from the [releases page](https://github.com/c4lyp5o/ezharness/releases), and the installer checks it
 against the release's `SHA256SUMS`.
 
-To get a given version, name it: `./install --download 1.0.0`. A release's archive also holds
+To get a given version, name it: `./install --download 1.1.0`. A release's archive also holds
 the installer: unpack it and run `./install` in that folder to install the programs in it.
 
 ### Or build it yourself
