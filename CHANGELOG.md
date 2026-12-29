@@ -5,7 +5,7 @@ and versions follow [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
-## [1.1.0] - 2026-12-30
+## [1.1.0] - 2026-12-29
 
 Your own scripts can run on a schedule, and backups are smaller. If you use the nightly backup,
 [set it up again](docs/upgrading.md#from-10-to-11-smaller-backups): it no longer has the files in your workspace.
