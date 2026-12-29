@@ -183,7 +183,7 @@ message that starts with ⏰.
   runs on.
 - **If the bot was off,** the reminder comes when it's back, and says that it's late. One that can't
   be delivered for a week is dropped.
-- **See or cancel them yourself:** `!reminders`, and `!jobs cancel r1`. In the terminal, `/jobs`.
+- **See or cancel them yourself:** `!reminders`, and `!jobs cancel r1`. In the terminal or the browser, `/jobs`.
 - **Get one in another room:** [move it](#get-replies-in-another-room), like `!jobs move r1`.
 - **Where it goes:** to the chat you asked in, after the connector checks that only you and the bot
   are there.
@@ -200,8 +200,9 @@ is at the next scheduled time. The bot answers with ✅ and the first run, or �
   and latest outcome. Use `!jobs history 1` for up to seven recorded occurrences, with
   reasons for skips, stops and failures when available. `!jobs run 1` runs it now, and
   its schedule stays the same. `!jobs cancel 1` (or `delete`) removes the
-  schedule and its history. The terminal offers `/jobs`, `/jobs history 1` and
-  `/jobs cancel 1` from the gateway's workspace with the same ezharness home.
+  schedule and its history. On the bot's computer, `ezharness jobs` lists them too. Add
+  `history 1`, `pause 1`, `resume 1` or `cancel 1`. In another folder than the bot's, it says which command to use.
+  In the terminal app and the browser, it's `/jobs`.
 - **Pause a job.** `!jobs pause 1` stops its scheduled runs until you send `!jobs resume 1`. Runs that it missed
   aren't made up for. You can still try it with `!jobs run 1`.
 - **What it can use.** Each run starts fresh with Tavily or Firecrawl (search and page reading),

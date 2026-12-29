@@ -70,36 +70,86 @@ struct Args {
     doctor: Option<bool>,
     doctor_check_model: bool,
     memory: Option<Vec<String>>,
+    sessions: bool,
+    jobs: Option<String>,
     prompt: Vec<String>,
 }
 
+const USAGE: &str = "\
+USAGE
+  ezharness [options] [prompt…]
+  ezharness web [-C DIR] [--listen ADDR] [--public-origin HTTPS-ORIGIN]
+                               serve the browser interface locally or behind a proxy
+  ezharness gateway [options]  serve the agent over Matrix (see the README)
+  ezharness [-C DIR] sessions  list past sessions in this workspace
+  ezharness [-C DIR] jobs [history | pause | resume | cancel ID]
+                               the bot's reminders and scheduled jobs
+  ezharness plugins [list | new NAME | add NAME-FOLDER-OR-URL [NAME] |
+                     mcp NAME URL-OR-COMMAND… | enable NAME | disable NAME]
+  ezharness voice              choose an app for voice notes, or turn them off
+  ezharness [-C DIR] doctor [--json] [--check-model]
+                               check setup
+  ezharness [-C DIR] memory COMMAND
+                               inspect and maintain local memory (memory --help)
+
+OPTIONS
+  -p, --print            run one prompt without the UI, print the reply, exit
+  -C, --workspace DIR    the folder the agent is confined to (default: current folder)
+  -m, --model NAME       model to use (default: EZHARNESS_MODEL)
+      --mode MODE        auto | ask | plan (default: auto, and ask with web)
+  -c, --continue         resume the most recent session in this workspace
+  -r, --resume [ID]      resume a session by id, prefix or number (no id: pick one)
+      --sandbox KIND     auto | bwrap | landlock | off (default: auto)
+      --yes              with --print: approve everything that would ask (alias --approve-all)
+      --full-access      no sandbox, approvals, safety check or workspace limits
+      --no-mouse         don't capture the mouse (keeps native text selection)
+      --listen ADDR      web: address for other devices, like 0.0.0.0:8765
+      --public-origin URL
+                         web: HTTPS origin served by a reverse proxy
+      --connector PATH   gateway: the connector program, or plugin:NAME
+                         (default: ezharness-matrix)
+  -h, --help             this help
+  -V, --version          print the version
+
+Config comes from the environment, a .env file (workspace, then ~/.ezharness/.env)
+or ~/.ezharness/config.toml.
+Run with no model configured to see the setup guide.";
+
+/// The first words that aren't a prompt.
+const SUBCOMMANDS: &[&str] = &["web", "gateway", "sessions", "jobs", "plugins", "voice", "doctor", "memory", "help"];
+
 fn usage() -> String {
-    format!(
-        "ezharness {} — a terminal agent with a soul, memory and skills, jailed to one folder\n\n\
-USAGE\n  ezharness [options] [prompt…]\n  ezharness web [-C DIR] [--listen ADDR] [--public-origin HTTPS-ORIGIN]\n                               serve the browser interface locally or behind a proxy\n  ezharness gateway [options]   serve the agent over Matrix (see the README)\n  ezharness plugins [list | new NAME | add NAME-FOLDER-OR-URL [NAME] |
-                     mcp NAME URL-OR-COMMAND… | enable NAME | disable NAME]\n  ezharness voice               choose an app for voice notes, or turn them off
-  ezharness [-C DIR] doctor [--json] [--check-model]  check setup
-  ezharness [-C DIR] memory CMD  inspect and maintain local memory\n\n\
-OPTIONS\n\
-  -p, --print            run one prompt without the UI, print the reply, exit\n\
-  -C, --workspace DIR    the folder the agent is confined to (default: current folder)\n\
-  -m, --model NAME       model to use (default: EZHARNESS_MODEL)\n\
-      --mode MODE        auto | ask | plan (default: auto)\n\
-  -c, --continue         resume the most recent session in this workspace\n\
-  -r, --resume [ID]      resume a session by id, prefix or number (no id: pick one)\n\
-      --sandbox KIND     auto | bwrap | landlock | off (default: auto)\n\
-      --yes              with --print: approve everything that would ask (alias --approve-all)\n\
-      --full-access      no sandbox, approvals, safety check or workspace limits\n\
-      --no-mouse         don't capture the mouse (keeps native text selection)\n\
-      --public-origin URL  web: HTTPS origin served by a reverse proxy\n\
-      --connector PATH   gateway: the connector program, or plugin:NAME\n                         (default: ezharness-matrix)\n\
-  -h, --help             this help\n\
-  -V, --version          print the version\n\n\
-Config comes from the environment, a .env file (workspace, then ~/.ezharness/.env)\n\
-or ~/.ezharness/config.toml.\n\
-Run with no model configured to see the setup guide.",
-        env!("CARGO_PKG_VERSION")
-    )
+    format!("ezharness {} — a terminal agent with a soul, memory and skills, jailed to one folder\n\n{USAGE}", env!("CARGO_PKG_VERSION"))
+}
+
+/// Markdown for a terminal that shows it as it is.
+fn plain(text: &str) -> String {
+    let mut out = String::new();
+    let mut chars = text.chars();
+    while let Some(c) = chars.next() {
+        match c {
+            '\\' => out.extend(chars.next()),
+            '`' => {}
+            c => out.push(c),
+        }
+    }
+    out
+}
+
+fn list_sessions(paths: &paths::Paths) -> String {
+    let all = session::list(paths);
+    if all.is_empty() {
+        return "No past sessions in this workspace.".into();
+    }
+    let mut out = String::new();
+    for (i, m) in all.iter().take(20).enumerate() {
+        let title: String = session::clip(&m.title, 60).chars().map(|c| if c.is_control() { ' ' } else { c }).collect();
+        out += &format!("{:>3}  {}  {title}\n     {} · {}\n", i + 1, m.id, session::ago(m.updated), gateway::plural(m.turns, "turn"));
+    }
+    if all.len() > 20 {
+        out += &format!("…and {} older\n", all.len() - 20);
+    }
+    out + "\nGo on with one: ezharness -r NUMBER-OR-ID"
 }
 
 /// `0.0.0.0:8765`, `[::]:8765`, or an address alone, which gets port 8765.
@@ -160,6 +210,27 @@ fn parse_args(mut raw: Vec<String>) -> Result<Args, String> {
         if !rest_is_prompt && !a.gateway && !a.web_ui && !a.print && a.prompt.is_empty() && arg == "memory" {
             a.memory = Some(raw[i+1..].to_vec());
             return Ok(a);
+        }
+        if !rest_is_prompt && !a.gateway && !a.web_ui && !a.print && a.prompt.is_empty() {
+            // More words than these take make it a prompt, like "jobs are failing, why?"
+            match (arg.as_str(), &raw[i + 1..]) {
+                ("help", []) => {
+                    println!("{}", usage());
+                    std::process::exit(0);
+                }
+                ("sessions", []) => {
+                    a.sessions = true;
+                    return Ok(a);
+                }
+                ("jobs", rest) if rest.is_empty() || rest.len() <= 2 && ["list", "history", "pause", "resume", "cancel", "delete", "remove", "run", "move"].contains(&rest[0].as_str()) => {
+                    a.jobs = Some(rest.join(" "));
+                    return Ok(a);
+                }
+                (word, []) => if let Some(meant) = ui::meant(word, SUBCOMMANDS.iter().copied()) {
+                    return Err(format!("no command `{word}`. Did you mean `{meant}`? To send it as a prompt: ezharness -- {word}"));
+                },
+                _ => {}
+            }
         }
         if rest_is_prompt || !arg.starts_with('-') || arg == "-" {
             a.prompt.push(arg);
@@ -275,6 +346,10 @@ fn main() {
         wall::bridge(&raw[1..]);
     }
     let args = parse_args(std::env::args().skip(1).collect()).unwrap_or_else(|e| fail(&e));
+    if args.memory.as_ref().is_some_and(|m| m.is_empty() || matches!(m[0].as_str(), "-h" | "--help" | "help")) {
+        println!("{}", native_memory::HELP);
+        return;
+    }
     if let Some(a) = &args.plugins {
         std::process::exit(plugins::cli(&config::home(), a));
     }
@@ -306,6 +381,14 @@ fn main() {
     let mut paths = paths::Paths::new(settings.home.clone(), root.clone());
     // These are about the whole memory: the folder they run in gets nothing of its own.
     let whole_memory = args.memory.as_deref().is_some_and(|args| args == ["status"] || args.first().is_some_and(|a| a == "backup"));
+    if args.sessions {
+        println!("{}", list_sessions(&paths));
+        return;
+    }
+    if let Some(jobs) = &args.jobs {
+        println!("{}", plain(&jobs::command(&paths, jobs, "ezharness jobs").unwrap_or_else(|e| fail(&plain(&e)))));
+        return;
+    }
     if !whole_memory {
         match paths.ensure() {
             Err(e) => fail(&format!("could not create {} or {}: {e}", paths.home.display(), paths.state.display())),
@@ -568,6 +651,33 @@ mod tests {
             assert!(super::parse_args(vec![raw.into()]).is_err(), "{raw}");
         }
         assert!(super::parse_args(vec!["--mode=plan".into(), "--".into(), "--yes=no".into()]).is_ok());
+    }
+
+    #[test]
+    fn commands_are_told_from_prompts() {
+        let parse = |line: &str| super::parse_args(line.split(' ').map(str::to_owned).collect());
+        assert!(parse("sessions").unwrap().sessions && parse("-C /tmp sessions").unwrap().sessions);
+        assert_eq!(parse("jobs").unwrap().jobs, Some(String::new()));
+        assert_eq!(parse("-C /tmp jobs pause 2").unwrap().jobs.as_deref(), Some("pause 2"));
+        for prompt in ["jobs are failing, why?", "sessions are slow", "hello", "test", "-p doctr", "-p jobs", "-- doctr", "doctr is broken"] {
+            let args = parse(prompt).unwrap();
+            assert!(!args.prompt.is_empty() && args.jobs.is_none() && !args.sessions, "{prompt}");
+        }
+        for (typo, meant) in [("doctr", "doctor"), ("job", "jobs"), ("session", "sessions"), ("-C /tmp plugin", "plugins")] {
+            assert!(parse(typo).err().unwrap().contains(&format!("Did you mean `{meant}`?")), "{typo}");
+        }
+    }
+
+    /// A line that ends in `\\` in the source loses the spaces of the next one.
+    #[test]
+    fn the_help_lines_up_and_names_every_option() {
+        let source = include_str!("main.rs");
+        for flag in ["--print", "--workspace", "--model", "--mode", "--continue", "--resume", "--sandbox", "--yes", "--full-access", "--no-mouse", "--listen", "--public-origin", "--connector", "--help", "--version"] {
+            assert!(source.contains(&format!("\"{flag}\"")), "{flag} is gone");
+            let line = super::USAGE.split("OPTIONS").nth(1).unwrap().lines().find(|l| l.contains(flag)).unwrap_or_else(|| panic!("{flag} isn't in the help"));
+            assert!(line.starts_with("  -") || line.starts_with("      --"), "{line}");
+        }
+        assert_eq!(super::plain("a\\_b `!jobs` \\\\ \\#1"), "a_b !jobs \\ #1");
     }
 
     #[test]

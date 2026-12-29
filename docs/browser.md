@@ -38,6 +38,9 @@ action. Earlier changes stay in place.
 
 Screen readers announce each reply, question and approval request as it arrives.
 
+Send `/jobs` to see your bot's reminders and scheduled jobs, or `/cost` for the tokens this session used. Neither uses
+the model. Your [own commands](plugins-runbook.md#commands-from-a-plugin) work too. The terminal's other commands don't.
+
 Use the **Effort** menu to set how hard the model thinks, from **Minimal** to
 **Max**. **Default** leaves it to the model. Higher effort is slower and uses
 more tokens. It applies from your next message.

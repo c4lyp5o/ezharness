@@ -55,7 +55,7 @@ impl ToolResult {
     }
     pub fn err(msg: impl Into<String>) -> Self {
         let msg = msg.into();
-        let summary = msg.lines().next().unwrap_or("").chars().take(120).collect();
+        let summary = crate::session::clip(msg.lines().next().unwrap_or(""), 200);
         Self { content: format!("error: {msg}"), ok: false, summary, diff: vec![], picture: None }
     }
 }
@@ -1274,7 +1274,7 @@ fn mcp_tool(ctx: &ToolCtx, s: &mcp::Server, name: &str, input: &Value) -> Result
     }
     let mcp::Answer { text, ok, picture } = servers.call(s, tool, &input, &host)?;
     let text = if text.trim().is_empty() { "(no output)".to_string() } else { text };
-    Ok(if ok { ToolResult { picture, ..ToolResult::ok(text, "done") } } else { ToolResult { summary: text.lines().next().unwrap_or("").chars().take(120).collect(), content: text, ok, diff: vec![], picture: None } })
+    Ok(if ok { ToolResult { picture, ..ToolResult::ok(text, "done") } } else { ToolResult { summary: crate::session::clip(text.lines().next().unwrap_or(""), 200), content: text, ok, diff: vec![], picture: None } })
 }
 
 // ───────────────────────────── the rest ─────────────────────────────

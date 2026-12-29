@@ -65,6 +65,11 @@ pub fn expand(rt: &Runtime, text: &str, marks: &[char]) -> Option<String> {
     Some(fill(&c.body, args.trim()))
 }
 
+/// Is `/name …` one of them?
+pub fn exists(rt: &Runtime, text: &str) -> bool {
+    expand(rt, text, &['/']).is_some()
+}
+
 fn fill(body: &str, args: &str) -> String {
     if body.contains("$ARGUMENTS") {
         body.replace("$ARGUMENTS", args)

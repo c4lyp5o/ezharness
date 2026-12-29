@@ -3,6 +3,7 @@
 pub mod blocks;
 pub(crate) use blocks::strip_reminders;
 mod commands;
+pub use commands::{is_command, meant, mistyped};
 pub mod input;
 pub mod markdown;
 pub mod text;
@@ -286,6 +287,11 @@ impl App {
         }
         if trimmed.starts_with('/') && commands::is_command(trimmed) {
             self.command(trimmed);
+            return;
+        }
+        if let Some(meant) = commands::mistyped(trimmed).filter(|_| !crate::commands::exists(&self.conv.rt, trimmed)) {
+            self.flash(format!("no command {}. Did you mean {meant}?", trimmed.split_whitespace().next().unwrap_or_default()));
+            self.input.set(&text);
             return;
         }
         if self.busy.as_ref().is_some_and(|b| !b.compacting) {

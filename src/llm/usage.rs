@@ -85,12 +85,15 @@ pub fn context_label(tokens: usize) -> String {
     else if tokens.is_multiple_of(1_000) { format!("{}k", tokens / 1_000) } else { tokens.to_string() }
 }
 pub fn format_usage(used: Usage) -> String {
-    let count = |n: Option<u64>| n.map_or_else(|| "unknown".into(), |v| v.to_string());
-    format!(
-        "{} in / {} out · cache read {} · cache write {} · reasoning {} · usage reported for {}/{} requests",
-        used.input, used.output, count(used.cache_read), count(used.cache_write),
-        count(used.reasoning), used.reported, used.attempts,
-    )
+    let mut line = format!("{} in / {} out", used.input, used.output);
+    // Left out is what the endpoint didn't say. A zero is one that it did.
+    for (what, n) in [("cache read", used.cache_read), ("cache write", used.cache_write), ("reasoning", used.reasoning)] {
+        if let Some(n) = n { line.push_str(&format!(" · {what} {n}")); }
+    }
+    if used.reported < used.attempts {
+        line.push_str(&format!(" · usage reported for {}/{} requests", used.reported, used.attempts));
+    }
+    line
 }
 pub fn stats(rounds: usize, took: Duration, used: RunUsage) -> String {
     let secs = took.as_secs();

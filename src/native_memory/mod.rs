@@ -917,9 +917,40 @@ pub fn maintenance(p: &Paths, args: &[String], chat_learning: bool) -> Result<St
         [cmd, id] if cmd == "forget" => recall::forget(p, id),
         [cmd, id, text] if cmd == "correct" => recall::correct(p, id, text),
         [cmd, id] if cmd == "delete-session" => delete_session(p, id),
-        _ => Err("usage: ezharness memory status | import [ID…] | import-chats FILE | project ALIAS | link-matrix BOT OWNER | unlink-matrix | backup PATH | restore PATH | export-legacy ID PATH | doctor | drain | reindex | search QUERY | source REF | inspect CLAIM | correct CLAIM-OR-REF TEXT | forget CLAIM-OR-REF | delete-session ID | plugin NAME export|forget-all|start-over".into()),
+        _ => Err(match args.first() { Some(cmd) => format!("`memory {cmd}` isn't complete, or isn't a command. `ezharness memory --help` lists them"), None => HELP.into() }),
     }
 }
+
+pub const HELP: &str = "\
+ezharness [-C DIR] memory COMMAND
+
+Look something up
+  status                      what it remembers, and how it's set up
+  search \"WORDS\"              find something you said
+  source REF                  the original of a result, like 12#3
+  inspect CLAIM               something it learned, and where from
+
+Change it
+  correct CLAIM-OR-REF TEXT   put it right
+  forget CLAIM-OR-REF         forget it
+  delete-session ID           delete a conversation
+
+Your chats and projects
+  project ALIAS               name this project
+  link-matrix BOT OWNER       use the same memory in your Matrix chat
+  unlink-matrix               stop that
+  import [ID…]                take in older sessions
+  import-chats FILE           take in chats from another assistant
+
+Look after it
+  backup PATH                 save a copy
+  restore PATH                put a copy back
+  export-legacy ID PATH       save a session as an older version wants it
+  doctor                      check it
+  drain                       learn from what's waiting, now
+  reindex                     rebuild the search
+  plugin NAME export | forget-all | start-over
+                              the same for a memory plugin";
 
 fn delete_session(p: &Paths, alias: &str) -> Result<String> {
     let _claim = session::claim(p, alias)?;

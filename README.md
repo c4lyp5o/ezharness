@@ -234,7 +234,8 @@ need approval is skipped and the model is told why. `--yes` approves everything.
 | `--full-access` | no sandbox, approvals, safety check or workspace limits ([full access](#give-the-agent-full-access)) |
 | `--no-mouse` | keep native text selection (no wheel scrolling) |
 
-Other commands include `ezharness web` ([browser](docs/browser.md)),
+Other commands include `ezharness sessions` (your past sessions), `ezharness jobs`
+([reminders and jobs](docs/messaging-runbook.md#scheduled-jobs)), `ezharness web` ([browser](docs/browser.md)),
 `ezharness gateway` ([messaging](#messaging-matrix)), `ezharness plugins`
 ([plugins](docs/plugins.md)), `ezharness memory` ([memory](docs/native-memory.md)),
 and `ezharness voice` ([voice notes and replies](docs/voice.md)).

@@ -305,6 +305,17 @@ class BrowserServer(unittest.TestCase):
         self.assertEqual(unknown_access.exception.code, 400)
         self.assertFalse(api("/api/action", {"action": "full", "value": "off"})["full"])
 
+        # The terminal's commands, and typos of them, don't go to the model.
+        said = api("/api/action", {"action": "send", "value": "/jobs"})
+        self.assertIn("No jobs or reminders", said["status"])
+        for text, error in (("/compact", "works in the terminal"), ("/jbos", "Did you mean /jobs?")):
+            with self.assertRaises(HTTPError) as not_here:
+                api("/api/action", {"action": "send", "value": text})
+            self.assertIn(error, json.load(not_here.exception)["error"])
+            # The page shows the status with each poll: the error has to stay there.
+            self.assertIn(error, api("/api/state")["status"])
+        self.assertEqual((api("/api/state")["busy"], api("/api/state")["messages"]), (False, []))
+
         state = api("/api/action", {"action": "send", "value": "Write sample.txt",
                                     "server_id": state["server_id"]})
         self.assertTrue(state["busy"])

@@ -296,8 +296,14 @@ fn serve(mut req: Request, app: &mut App, host: Option<&str>, public: Option<&Pu
             if action.get("server_id").is_some_and(|id| id.as_str() != Some(app.server_id.as_str())) {
                 return send_json(req, 409, json!({"error": "Server restarted. Reopen your session."}));
             }
-            app.action(&action, tx)
-                .map(|()| app.snapshot())
+            match app.action(&action, tx) {
+                Ok(()) => Ok(app.snapshot()),
+                Err(error) => {
+                    // The page shows the status with each poll, so it would replace the error.
+                    app.status = error.clone();
+                    Err(error)
+                }
+            }
         }
         _ => return send_json(req, 404, json!({"error":"Page not found."})),
     };
@@ -430,6 +436,10 @@ impl App {
                     if value.is_empty() {
                         return Err("Enter a message first.".into());
                     }
+                    if let Some(answer) = self.command(value) {
+                        self.status = answer?;
+                        return Ok(());
+                    }
                     *lock(&self.conv.ctl.original_text) = Some(value.to_owned());
                     self.conv.start_turn(value, tx.clone(), true)?;
                 }
@@ -467,6 +477,24 @@ impl App {
             _ => return Err("That action is no longer available.".into()),
         }
         Ok(())
+    }
+
+    /// The terminal's commands that work here too. The others are its own, and
+    /// shouldn't cost a turn. None: it's a message.
+    fn command(&self, text: &str) -> Option<Result<String, String>> {
+        let (word, args) = text.split_once(char::is_whitespace).unwrap_or((text, ""));
+        if !word.starts_with('/') {
+            return None;
+        }
+        if crate::ui::is_command(word) {
+            return Some(match word {
+                "/jobs" => crate::jobs::command(&self.conv.rt.paths, args, "/jobs").map(|s| crate::plain(&s)).map_err(|e| crate::plain(&e)),
+                "/cost" => Ok(crate::plain(&self.conv.cost_report())),
+                _ => Err(format!("{word} works in the terminal. Here you can use /jobs, /cost, and the buttons and menus.")),
+            });
+        }
+        let meant = crate::ui::mistyped(text).filter(|_| !crate::commands::exists(&self.conv.rt, text))?;
+        Some(Err(format!("No command {word}. Did you mean {meant}?")))
     }
 
     fn clear_partial(&mut self) {

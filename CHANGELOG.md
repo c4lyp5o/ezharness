@@ -21,6 +21,9 @@ Your own scripts can run on a schedule, and backups are smaller. If you use the 
 - **Jobs and reminders in a room of their own.** Send `!jobs move 1` in the encrypted room where you want the replies,
   or `!jobs move all`. From any room that's yours, you see and manage all your jobs.
   [How to](docs/messaging-runbook.md#get-replies-in-another-room)
+- `ezharness jobs` and `ezharness sessions` list your bot's jobs and your past sessions. In the browser, send `/jobs` or
+  `/cost`.
+- A typo like `/jbos` or `ezharness doctr` gets a "Did you mean", instead of going to the model.
 
 ### Changed
 
@@ -28,8 +31,15 @@ Your own scripts can run on a schedule, and backups are smaller. If you use the 
   It no longer has the files in your workspace, the agent's scratch files, the browser's logins or the phone's
   connection. To get it, [set the backup up again](docs/upgrading.md#from-10-to-11-smaller-backups).
 
+- Scheduled times are in your computer's own time zone. The line after each reply leaves out what your model's server
+  didn't report. `ezharness memory --help` explains each command.
+
 ### Fixed
 
+- In the browser on a phone, the **Send** button was partly off the screen.
+- In the browser, error messages disappeared after a second.
+- Messages about a step that failed were cut off in the middle of a word.
+- `ezharness --help` didn't line up, and `--listen` was missing.
 - In a long task, your agent couldn't look at any more pictures after the first 8. Now older ones make room.
 - A plugin that has a file with a name ending in `.lock` was off after you restored a backup.
 

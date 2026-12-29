@@ -116,8 +116,8 @@
         <form id="composer" class="card p-2 transition-[border-color,box-shadow] duration-200">
           <label class="sr-only" for="prompt">Message</label>
           <textarea id="prompt" class="block max-h-[30vh] min-h-[60px] w-full resize-y border-0 bg-transparent px-2.5 py-2 text-[14px] outline-none focus-visible:outline-none" aria-keyshortcuts="Alt+Shift+C" title="Focus message (Alt+Shift+C)" placeholder="Message ezharness…" rows="2" required disabled></textarea>
-          <div class="flex items-center justify-between gap-2 px-1 pt-1">
-            <div class="flex items-center gap-2 text-[12px] text-mute">
+          <div class="flex flex-wrap items-center justify-between gap-2 px-1 pt-1">
+            <div class="flex min-w-0 flex-wrap items-center gap-2 text-[12px] text-mute">
               <label for="mode" class="hide-tiny">Mode</label>
               <select id="mode" class="field" disabled><option value="ask">Ask</option><option value="plan">Plan</option><option value="auto">Auto</option></select>
               <label for="effort" class="hide-tiny ms-1">Effort</label>
@@ -125,7 +125,7 @@
               <label for="access" class="hide-tiny ms-1">Access</label>
               <select id="access" class="field" title="What the agent may do without asking" disabled><option value="">Sandboxed</option><option value="full">Full access</option></select>
             </div>
-            <div class="flex min-w-0 items-center gap-2.5">
+            <div class="ms-auto flex min-w-0 items-center gap-2.5">
               <span id="send-shortcut" class="hide-tiny whitespace-nowrap"><kbd>Ctrl</kbd> <kbd>Enter</kbd></span>
               <span class="flex min-w-0 items-center gap-2 text-[12px] text-mute">
                 <span id="working" class="working" aria-hidden="true" hidden><i></i><i></i><i></i></span>

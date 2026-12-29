@@ -27,7 +27,7 @@ pub const COMMANDS: &[(&str, &str)] = &[
     ("/soul", "the agent's name and persona · name <new name> · edit · reload"),
     ("/skills", "skills the agent has learned · view <name>"),
     ("/plugins", "your plugins: turn on or off, add, update, remove"),
-    ("/jobs", "your reminders and daily research on Matrix: list or cancel"),
+    ("/jobs", "your reminders and scheduled jobs on Matrix: list · history · pause · resume · cancel"),
     ("/todo", "the agent's task list"),
     ("/edit", "open soul · memory · user · global · <file> in $EDITOR"),
     ("/init", "have the agent write AGENTS.md for this project"),
@@ -46,6 +46,42 @@ const ALIASES: &[(&str, &str)] = &[("/clear", "/new"), ("/exit", "/quit"), ("/q"
 pub fn is_command(s: &str) -> bool {
     let word = s.split_whitespace().next().unwrap_or("");
     COMMANDS.iter().any(|(c, _)| *c == word) || ALIASES.iter().any(|(a, _)| *a == word)
+}
+
+/// The one of `all` that `word` is probably a typo of: a letter or two are
+/// missing, extra, wrong or swapped.
+pub fn meant<'a>(word: &str, all: impl IntoIterator<Item = &'a str>) -> Option<&'a str> {
+    let most = match word.trim_start_matches('/').chars().count() { ..3 => return None, 3..6 => 1, _ => 2 };
+    all.into_iter().map(|c| (typos(word, c), c)).filter(|(n, _)| (1..=most).contains(n)).min_by_key(|(n, _)| *n).map(|(_, c)| c)
+}
+
+fn typos(a: &str, b: &str) -> usize {
+    let (a, b): (Vec<char>, Vec<char>) = (a.chars().collect(), b.chars().collect());
+    let mut d = vec![vec![0; b.len() + 1]; a.len() + 1];
+    for i in 0..=a.len() {
+        for j in 0..=b.len() {
+            d[i][j] = if i == 0 || j == 0 { i + j } else {
+                let same = usize::from(a[i - 1] != b[j - 1]);
+                let mut n = (d[i - 1][j] + 1).min(d[i][j - 1] + 1).min(d[i - 1][j - 1] + same);
+                if i > 1 && j > 1 && a[i - 1] == b[j - 2] && a[i - 2] == b[j - 1] {
+                    n = n.min(d[i - 2][j - 2] + 1);
+                }
+                n
+            };
+        }
+    }
+    d[a.len()][b.len()]
+}
+
+/// The command that a message was probably meant to be: it's one word, or two,
+/// that starts with `/`. A path or a sentence is a message.
+pub fn mistyped(text: &str) -> Option<&'static str> {
+    let mut words = text.split_whitespace();
+    let word = words.next().filter(|w| w.strip_prefix('/').is_some_and(|w| w.chars().all(|c| c.is_ascii_alphabetic())))?;
+    if words.count() > 1 || is_command(word) {
+        return None;
+    }
+    meant(word, COMMANDS.iter().map(|(c, _)| *c))
 }
 
 fn md_escape(s: &str) -> String {
@@ -113,23 +149,7 @@ impl App {
     }
 
     fn cmd_jobs(&mut self, arg: &str) {
-        use crate::{jobs::{self, Store}, reminders};
-        let outcome = Store::new(&self.conv.rt.paths).and_then(|store| {
-            let (verb, rest) = arg.split_once(char::is_whitespace).unwrap_or((arg, ""));
-            match verb {
-                "" | "list" => {
-                    let reminders = reminders::list(&self.conv.rt.paths, None)?.iter().map(|r| format!("{}\n\n", crate::gateway::escape_text(r))).collect::<String>();
-                    store.list(None, jobs::now()).map(|s| format!("{reminders}{s}\n\n`/jobs history ID` · `/jobs cancel ID` · Create jobs with `!jobs add` in your Matrix chat."))
-                }
-                "history" => store.history(jobs::job_id(rest)?, None, jobs::now()),
-                "cancel" | "delete" | "remove" => match reminders::id(rest) {
-                    Some(id) => reminders::cancel(&self.conv.rt.paths, id, None),
-                    None => store.cancel(jobs::job_id(rest)?, None),
-                },
-                _ => Err("Use `/jobs` to list jobs or `/jobs history ID` or `/jobs cancel ID`. Create jobs in their Matrix chat.".into()),
-            }
-        });
-        match outcome {
+        match crate::jobs::command(&self.conv.rt.paths, arg, "/jobs") {
             Ok(message) => self.note(Level::Info, message),
             Err(error) => self.note(Level::Warn, error),
         }
@@ -694,8 +714,31 @@ mod tests {
         assert!(is_command("/jobs"));
         app.command("/jobs");
         assert!(matches!(app.entries.last().map(|e| &e.kind), Some(Kind::Note { text, .. }) if text.contains("A daily digest")));
+        app.command(&format!("/jobs pause {id}"));
+        assert!(matches!(app.entries.last().map(|e| &e.kind), Some(Kind::Note { text, .. }) if text.contains("`/jobs resume 1` goes on")));
+        app.command(&format!("/jobs run {id}"));
+        assert!(matches!(app.entries.last().map(|e| &e.kind), Some(Kind::Note { text, .. }) if text.contains("`!jobs run`")));
         app.command(&format!("/jobs cancel {id}"));
         assert!(!store.active(id).unwrap());
+        let _ = std::fs::remove_dir_all(base);
+    }
+
+    #[test]
+    fn a_typo_of_a_command_is_not_sent_as_a_message() {
+        for (typo, command) in [("/jbos", "/jobs"), ("/staus", "/status"), ("/mdoe plan", "/mode"), ("/plugin", "/plugins")] {
+            assert_eq!(mistyped(typo), Some(command), "{typo}");
+        }
+        // Paths, sentences, commands, and what's like none of them are messages or commands.
+        for text in ["/tmp", "/tmp/jobs", "/home", "/var is full", "/jbos are failing, why?", "/jobs", "/cost", "/standup", "jbos", "/", "/a"] {
+            assert_eq!(mistyped(text), None, "{text}");
+        }
+        let (rt, _, base) = crate::tools::tests::test_rt("ui-typo");
+        std::fs::create_dir_all(rt.paths.home.join("commands")).unwrap();
+        std::fs::write(rt.paths.home.join("commands/jbos.md"), "Mine").unwrap();
+        assert!(crate::commands::exists(&rt, "/jbos") && !crate::commands::exists(&rt, "/staus"));
+        let mut app = App::new(Default::default(), std::sync::Arc::new(rt), Mode::Auto);
+        app.submit("/staus".into());
+        assert!(app.busy.is_none() && app.input.text == "/staus", "it stays in the input");
         let _ = std::fs::remove_dir_all(base);
     }
 

@@ -1,6 +1,7 @@
 //! Daily research schedules shared by the gateway and the terminal.
 use crate::os::Real;
 use crate::paths::Paths;
+use crate::reminders;
 use serde::{Deserialize, Serialize};
 use std::fs::{self, OpenOptions};
 use std::io::{self, Read, Write};
@@ -151,7 +152,7 @@ impl Schedule {
         match self { Self::Daily { daily } => daily.latest(now).checked_add(DAY), Self::Interval { interval } => interval.next(now) }
     }
     fn timestamp(self, at: i64) -> String {
-        match self { Self::Daily { daily } => daily.timestamp(at), Self::Interval { .. } if at >= 0 => format!("{} UTC", crate::session::fmt_utc(at as u64)), Self::Interval { .. } => format!("{at} UTC seconds") }
+        match self { Self::Daily { daily } => daily.timestamp(at), Self::Interval { .. } => Daily::local(at.max(0)).timestamp(at) }
     }
     fn next_label(self, now: i64) -> String {
         self.next_at(now).map(|at| self.timestamp(at)).unwrap_or_else(|| "none".into())
@@ -773,6 +774,10 @@ impl Store {
         })
     }
 
+    fn any(&self) -> Result<bool, String> {
+        self.with(|state| Ok((!state.jobs.is_empty(), false)))
+    }
+
     pub fn active(&self, id: u64) -> Result<bool, String> {
         self.with(|state| Ok((state.jobs.iter().any(|j| j.id == id), false)))
     }
@@ -792,6 +797,61 @@ impl Store {
     }
 }
 
+/// `/jobs` in the terminal and the browser, and `ezharness jobs`: everything of
+/// this workspace. What makes a job reply somewhere takes the bot's chat.
+/// `lead` is how the user wrote it. Returns Markdown.
+pub fn command(paths: &Paths, args: &str, lead: &str) -> Result<String, String> {
+    let (verb, arg) = args.trim().split_once(char::is_whitespace).unwrap_or((args.trim(), ""));
+    if matches!(verb, "" | "list") {
+        let (reminders, jobs) = if paths.state.is_dir() { (reminders::list(paths, Whose::All)?, Store::new(paths)?.any()?) } else { (vec![], false) };
+        if reminders.is_empty() && !jobs {
+            let others = elsewhere(paths);
+            return Ok(match others.is_empty() {
+                true => "No jobs or reminders. You add them in your encrypted chat with the bot: `!jobs`.".into(),
+                false => format!("No jobs or reminders in this workspace. There are some in:\n\n{}", others.iter().map(|p| format!("`ezharness -C {} jobs`", shown(p))).collect::<Vec<_>>().join("\n\n")),
+            });
+        }
+        let mut all: Vec<_> = reminders.iter().map(|r| crate::gateway::escape_text(r)).collect();
+        if jobs {
+            all.push(Store::new(paths)?.list(Whose::All, now())?);
+        }
+        all.push(format!("`{lead} history ID` · `{lead} pause ID` · `{lead} resume ID` · `{lead} cancel ID`"));
+        return Ok(all.join("\n\n"));
+    }
+    match verb {
+        "history" => Store::new(paths)?.history(job_id(arg)?, Whose::All, now()),
+        "pause" => Store::new(paths)?.pause(job_id(arg)?, Whose::All, true, now()).map(|s| s.replace("!jobs", lead)),
+        "resume" => Store::new(paths)?.pause(job_id(arg)?, Whose::All, false, now()),
+        "cancel" | "delete" | "remove" => match reminders::id(arg) {
+            Some(id) => reminders::cancel(paths, id, Whose::All),
+            None => Store::new(paths)?.cancel(job_id(arg)?, Whose::All),
+        },
+        "add" | "host" | "run" | "move" => Err(format!("The bot does that: send `!jobs {verb}` in your encrypted chat with it.")),
+        _ => Err(format!("Use `{lead}`, `{lead} history ID`, `{lead} pause ID`, `{lead} resume ID` or `{lead} cancel ID`.")),
+    }
+}
+
+/// A folder, as it can be typed in a shell.
+fn shown(p: &Path) -> String {
+    let s = p.to_string_lossy();
+    if s.chars().all(|c| c.is_alphanumeric() || "/\\:._-".contains(c)) { crate::paths::tilde(p) } else { format!("'{}'", s.replace('\'', "'\\''")) }
+}
+
+/// Other workspaces with jobs or reminders. The bot's is mostly not the folder
+/// that the user is in.
+fn elsewhere(paths: &Paths) -> Vec<PathBuf> {
+    let has = |state: &Path| ["jobs", "reminders"].iter().any(|what| {
+        let all = fs::read(state.join(format!("{what}.json"))).ok().and_then(|b| serde_json::from_slice::<serde_json::Value>(&b).ok());
+        all.is_some_and(|v| v[*what].as_array().is_some_and(|a| !a.is_empty()))
+    });
+    let mut found: Vec<_> = fs::read_dir(paths.home.join(crate::paths::PROJECTS)).into_iter().flatten().flatten().map(|e| e.path())
+        .filter(|state| *state != paths.state && has(state))
+        .filter_map(|state| Some(PathBuf::from(fs::read_to_string(state.join("path")).ok()?.trim())))
+        .filter(|root| root.is_dir()).collect();
+    found.sort();
+    found
+}
+
 pub fn add_args(args: &str) -> Result<(Daily, &str), String> {
     let (time, args) = args.split_once(char::is_whitespace).ok_or("Use add HH:MM +HH:MM research prompt.")?;
     let (offset, prompt) = args.trim_start().split_once(char::is_whitespace).ok_or("Use add HH:MM +HH:MM research prompt.")?;
@@ -809,6 +869,28 @@ mod tests {
     use super::*;
 
     fn dest() -> Destination { Destination { account: "bot".into(), chat: "chat".into(), owner: "owner".into() } }
+
+    #[test]
+    fn jobs_of_another_workspace_are_pointed_out() {
+        let (rt, _, base) = crate::tools::tests::test_rt("jobs-elsewhere");
+        let bot = base.join("the bot's");
+        fs::create_dir_all(&bot).unwrap();
+        let bot = Paths::new(rt.paths.home.clone(), bot.real().unwrap());
+        bot.ensure().unwrap();
+        assert!(command(&rt.paths, "", "/jobs").unwrap().contains("You add them in"));
+        Store::new(&bot).unwrap().add_interval(dest(), Interval::new(100, 60).unwrap(), "news", 99).unwrap();
+        let said = command(&rt.paths, "", "/jobs").unwrap();
+        assert!(said.contains("There are some in") && said.contains("the bot"), "{said}");
+        #[cfg(unix)]
+        assert!(said.contains("the bot'\\''s' jobs`"), "it can be pasted in a shell: {said}");
+        let said = command(&bot, "", "ezharness jobs").unwrap();
+        assert!(said.contains("news") && said.contains("`ezharness jobs pause ID`"), "{said}");
+        assert!(command(&bot, "pause 1", "ezharness jobs").unwrap().contains("`ezharness jobs resume 1`"));
+        assert!(command(&bot, "run 1", "/jobs").unwrap_err().contains("`!jobs run`") && command(&bot, "nope", "/jobs").is_err());
+        command(&bot, "delete 1", "/jobs").unwrap();
+        assert!(!Store::new(&bot).unwrap().active(1).unwrap());
+        fs::remove_dir_all(base).unwrap();
+    }
 
     #[test]
     fn a_paused_job_waits_and_makes_up_for_nothing() {
@@ -864,7 +946,7 @@ mod tests {
     fn host_commands_parse_and_reject() {
         let ok = host_args("every 30m /usr/bin/python3 /opt/check.py --fast x", 1_000).unwrap();
         assert_eq!((ok.interpreter.as_str(), ok.script.as_str(), ok.args.as_slice()), ("/usr/bin/python3", "/opt/check.py", ["--fast".to_string(), "x".to_string()].as_slice()));
-        assert!(ok.schedule.describe(1_000).starts_with("every 30m, first run 1970-01-01T00:46:40Z"));
+        assert!(ok.schedule.describe(1_000).starts_with(&format!("every 30m, first run {}", Daily::local(2_800).timestamp(2_800))));
         assert!(host_args("every 24h /bin/sh /s.sh", 0).is_ok() && host_args("every 1m /bin/sh /s.sh", 0).is_ok());
         let daily = host_args("daily 07:00 +08:00 /bin/sh /s.sh", 0).unwrap();
         assert!(daily.schedule.describe(0).starts_with("every day at 07:00 UTC+08:00"));
