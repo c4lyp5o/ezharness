@@ -22,6 +22,7 @@ pub struct HostResult {
     pub failed: bool,
     /// true: the run was stopped before it finished (cancelled, disconnected,
     /// timed out at the scheduler deadline, or the gateway shut down first).
+    /// A runner that crashed isn't: the owner hears about that.
     pub stopped: bool,
 }
 
@@ -31,14 +32,8 @@ impl HostResult {
     }
     fn panic(id: u64) -> Self {
         Self::failed(id, "Failed: the runner stopped unexpectedly.")
-            .also(|r| r.stopped = true)
     }
 }
-
-trait Also: Sized {
-    fn also(self, f: impl FnOnce(&mut Self)) -> Self { let mut this = self; f(&mut this); this }
-}
-impl<T> Also for T {}
 
 #[derive(Default)]
 pub(super) struct Scheduler {
@@ -48,6 +43,9 @@ pub(super) struct Scheduler {
     next_poll: Option<Instant>,
     running: Option<Running>,
     delivery: Option<Delivery>,
+    /// How runs (job, occurrence) ended that couldn't be saved yet, like with a
+    /// full disk. The job doesn't run again while the store says it's running.
+    unsaved: HashMap<(u64, i64), (Status, Option<Reason>)>,
     last_error: Option<String>,
     /// Who last wrote in each chat that's private enough for this.
     owners: HashMap<String, String>,
@@ -82,15 +80,18 @@ impl HostHandle {
     /// Ask the runner to stop, then wait a short bound for it to kill and reap
     /// the process group. Never blocks indefinitely (a script stuck in
     /// uninterruptible sleep inside the runner is left behind, not hung on).
-    fn stop_and_join(self) {
+    /// Did it stop?
+    fn stop_and_join(self) -> bool {
         self.cancel.store(true, Ordering::SeqCst);
         let deadline = Instant::now() + Duration::from_secs(3);
         while !self.done.load(Ordering::SeqCst) && Instant::now() < deadline {
             std::thread::sleep(Duration::from_millis(5));
         }
-        if self.done.load(Ordering::SeqCst) {
+        let done = self.done.load(Ordering::SeqCst);
+        if done {
             let _ = self.thread.join();
         }
+        done
     }
 }
 
@@ -154,17 +155,6 @@ impl Scheduler {
         }
     }
 
-    /// Shutdown: stop a running host script and give its runner a short bound
-    /// to kill and reap the process group, so the gateway cannot leave an
-    /// orphan behind. Taking the handle leaves `finish_host_job` nothing to
-    /// join, and its late result lands with no run recorded.
-    #[cfg(target_os = "linux")]
-    pub(super) fn shutdown_host(&mut self) {
-        if let Some(h) = self.running.as_mut().and_then(|r| r.host.take()) {
-            h.stop_and_join();
-        }
-    }
-
     fn remember_error(&mut self, error: Option<String>) {
         if error != self.last_error {
             if let Some(e) = &error {
@@ -214,6 +204,12 @@ impl Gateway {
                         if !std::fs::metadata(&req.interpreter).is_ok_and(|m| m.is_file()) {
                             return Err("The interpreter is not an existing file.".to_string());
                         }
+                        #[cfg(target_os = "linux")]
+                        if std::fs::metadata(&req.interpreter).is_ok_and(|m| std::os::unix::fs::PermissionsExt::mode(&m.permissions()) & 0o111 == 0) {
+                            return Err("The interpreter is not a program: it can't be run.".to_string());
+                        }
+                        #[cfg(target_os = "linux")]
+                        check_reach(&req.interpreter, &req.script, &agent_folders(&self.rt))?;
                         let bytes = jobs::read_script(&req.script)?;
                         let action = HostAction::new(req.interpreter, req.script, req.args, &bytes)?;
                         let id = store.add_host(dest.clone(), req.schedule, action.clone(), now)?;
@@ -280,6 +276,26 @@ impl Gateway {
         }
     }
 
+    /// Stop what runs, and save that: else the job waits, after a restart, until
+    /// the run is old enough to be sure that it's over. A late result finds no
+    /// run, and is dropped.
+    pub(super) fn shutdown_jobs(&mut self) {
+        self.scheduler.interrupt();
+        self.complete_delivery(None, false);
+        let Some(r) = self.scheduler.running.take() else { return };
+        // A host script must not outlive the gateway: its runner gets a short
+        // time to kill and reap the process group. If it can't, the script may
+        // still be there, so then the job does wait.
+        #[cfg(target_os = "linux")]
+        if let Some(h) = r.host {
+            if h.stop_and_join() {
+                self.save_job_status(r.id, r.occurrence, Status::Stopped, Some(Reason::HostStopped));
+            }
+            return;
+        }
+        self.save_job_status(r.id, r.occurrence, Status::Stopped, Some(Reason::Preempted));
+    }
+
     pub(super) fn tick_jobs(&mut self) {
         if !self.scheduler.enabled {
             return;
@@ -288,13 +304,16 @@ impl Gateway {
         if self.scheduler.delivery.as_ref().is_some_and(|d| now >= d.deadline) {
             self.complete_delivery(None, false);
         }
-        let running = self.scheduler.running.as_ref();
-        if running.is_some_and(|r| now >= r.deadline) {
+        if self.scheduler.running.as_ref().is_some_and(|r| now >= r.deadline) {
             self.scheduler.interrupt();
         }
         if self.scheduler.next_poll.is_some_and(|t| now < t) {
             return;
         }
+        for ((id, occurrence), (status, reason)) in self.scheduler.unsaved.clone() {
+            self.save_job_status(id, occurrence, status, reason);
+        }
+        let running = self.scheduler.running.as_ref();
         self.scheduler.next_poll = Some(now + Duration::from_secs(if running.is_some() { 1 } else { 5 }));
         if !self.out.conn.ready || self.scheduler.account.is_empty() {
             return;
@@ -334,13 +353,14 @@ impl Gateway {
             let id = job.id;
             #[cfg(target_os = "linux")]
             let host = {
+                let folders = agent_folders(&self.rt);
                 let cancel = Arc::new(AtomicBool::new(false));
                 let done = Arc::new(AtomicBool::new(false));
                 let (run_flag, finished) = (cancel.clone(), done.clone());
                 let main = self.tx.clone();
                 let thread = std::thread::spawn(move || {
                     // A panic must still end the run, or the one-job-at-a-time slot stays taken.
-                    let result = std::panic::catch_unwind(|| run_host_1(id, &action, &run_flag))
+                    let result = std::panic::catch_unwind(|| run_host_inner(id, &action, &folders, &run_flag))
                         .unwrap_or_else(|_| HostResult::panic(id));
                     finished.store(true, Ordering::SeqCst);
                     let _ = main.send(Input::HostJobDone(result));
@@ -415,8 +435,9 @@ impl Gateway {
         if let Some(h) = r.host {
             let _ = h.thread.join();
         }
-        if result.stopped || r.ctl.cancelled() || Instant::now() >= r.deadline {
-            self.save_job_status(r.id, r.occurrence, Status::Stopped, Some(Reason::Preempted));
+        // Not by `r.ctl`: a script that ended just before it was stopped has something to say.
+        if result.stopped {
+            self.save_job_status(r.id, r.occurrence, Status::Stopped, Some(Reason::HostStopped));
         } else {
             match (result.report, result.failed) {
                 // Nothing to say: no message.
@@ -447,10 +468,19 @@ impl Gateway {
         }
     }
 
+    /// Is the job still there? If it can't be saved, `tick_jobs` tries again, and
+    /// the job counts as there: a full disk may be just what it wants to report.
     fn save_job_status(&mut self, id: u64, occurrence: i64, status: Status, reason: Option<Reason>) -> bool {
         match Store::new(&self.rt.paths).and_then(|s| s.status(id, occurrence, status, reason)) {
-            Ok(changed) => changed,
-            Err(e) => { self.scheduler.remember_error(Some(e)); false }
+            Ok(changed) => {
+                self.scheduler.unsaved.remove(&(id, occurrence));
+                changed
+            }
+            Err(e) => {
+                self.scheduler.unsaved.insert((id, occurrence), (status, reason));
+                self.scheduler.remember_error(Some(e));
+                true
+            }
         }
     }
 
@@ -483,29 +513,44 @@ fn plain(text: &str, shown: usize) -> String {
     render::escape(&render::clip(text.trim(), shown))
 }
 
-/// Runs one approved script from the file as it is now. Cancelling `cancel`
+/// The last `max` characters. What went wrong comes at the end.
+#[cfg(target_os = "linux")]
+fn end(text: &str, max: usize) -> String {
+    match text.chars().count().checked_sub(max) {
+        None | Some(0) => text.into(),
+        Some(over) => std::iter::once('…').chain(text.chars().skip(over + 1)).collect(),
+    }
+}
+
+/// Where the agent can change files. All of ezharness's home counts: its
+/// plugins keep things there, and so do its other workspaces.
+#[cfg(target_os = "linux")]
+fn agent_folders(rt: &crate::rt::Runtime) -> Vec<std::path::PathBuf> {
+    let mut folders = rt.sandbox.agent_folders();
+    folders.push(rt.paths.home.clone());
+    folders
+}
+
+/// What runs outside the sandbox can't be where the agent could change it.
+#[cfg(target_os = "linux")]
+fn check_reach(interpreter: &str, script: &str, folders: &[std::path::PathBuf]) -> Result<(), String> {
+    jobs::out_of_reach("interpreter", interpreter, folders)?;
+    jobs::out_of_reach("script", script, folders)
+}
+
+/// Run an approved script again, from the file as it is now. Cancelling `cancel`
 /// stops it: the runner kills and reaps the process group.
 #[cfg(target_os = "linux")]
-fn run_host_1(id: u64, action: &HostAction, cancel: &AtomicBool) -> HostResult {
-    run_host_inner(id, action, cancel)
-}
-
-/// Off Linux there is no runner; reached only if a host job is claimed there,
-/// which `Store::claim` and the `!jobs host` gate both prevent.
-#[cfg(not(target_os = "linux"))]
-fn run_host_1(id: u64, action: &HostAction, cancel: &AtomicBool) -> HostResult {
-    let _ = (action, cancel);
-    HostResult::failed(id, "Failed: host jobs are only available on Linux.")
-}
-
-/// Run an approved script again, from the file as it is now.
-#[cfg(target_os = "linux")]
-fn run_host_inner(id: u64, action: &HostAction, cancel: &AtomicBool) -> HostResult {
+fn run_host_inner(id: u64, action: &HostAction, folders: &[std::path::PathBuf], cancel: &AtomicBool) -> HostResult {
     use sha2::{Digest, Sha256};
     // Fail closed on whatever was loaded from jobs.json before executing:
     // the same validation `HostAction::new` applies at approval time.
     if let Err(e) = action.validate() {
         return HostResult::failed(id, &format!("Failed: the stored job is not valid: {}", plain(&clean(e.as_bytes()), 300)));
+    }
+    // Again, as links and folders may have changed since it was approved.
+    if let Err(e) = check_reach(&action.interpreter, &action.script, folders) {
+        return HostResult::failed(id, &format!("Failed: it did not run. {}", plain(&clean(e.as_bytes()), 600)));
     }
     let Ok(digest) = action.digest() else { return HostResult::failed(id, "Failed: the stored digest is not valid.") };
     let bytes = match jobs::read_script(&action.script) {
@@ -515,12 +560,11 @@ fn run_host_inner(id: u64, action: &HostAction, cancel: &AtomicBool) -> HostResu
     if Sha256::digest(&bytes).as_slice() != digest {
         return HostResult::failed(id, "Failed: script changed since you approved it. It did not run. Cancel the job and approve it again.");
     }
-    let output = match crate::host_job::run(&bytes, &digest, std::path::Path::new(&action.interpreter), &action.args, HOST_LIMIT, HOST_CAP, cancel) {
+    let output = match crate::host_job::run(std::path::Path::new(&action.script), std::path::Path::new(&action.interpreter), &action.args, HOST_LIMIT, HOST_CAP, cancel) {
         Ok(output) => output,
         Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {
             return HostResult { report: None, failed: false, stopped: true };
         }
-        Err(e) if e.kind() == std::io::ErrorKind::InvalidData => return HostResult::failed(id, "Failed: script changed since you approved it. It did not run."),
         Err(e) => return HostResult::failed(id, &format!("Failed: {}", plain(&clean(e.to_string().as_bytes()), 300))),
     };
     if output.cancelled {
@@ -540,13 +584,19 @@ fn run_host_inner(id: u64, action: &HostAction, cancel: &AtomicBool) -> HostResu
     if !failed && output.stdout.is_empty() && output.stderr.is_empty() {
         return HostResult { report: None, failed: false, stopped: false };
     }
-    let mut body = String::new();
-    for (name, bytes, cut) in [("stdout", &output.stdout, output.stdout_truncated), ("stderr", &output.stderr, output.stderr_truncated)] {
-        if !bytes.is_empty() {
-            body += &format!("\n{name}{}:\n{}\n", if cut { " (cut off)" } else { "" }, clean(bytes).trim());
-        }
+    let mut streams = [("stdout", clean(&output.stdout), output.stdout_truncated), ("stderr", clean(&output.stderr), output.stderr_truncated)];
+    if failed {
+        // Most likely that says why.
+        streams.reverse();
     }
-    let text = format!("**Host job #{id}**\n\n{}: {status}.\n\n{}", if failed { "Failed" } else { "Done" }, plain(&body, HOST_SHOWN));
+    let long = streams.each_ref().map(|(_, text, _)| text.trim().chars().count());
+    let mut body = String::new();
+    for (i, (name, text, cut)) in streams.iter().enumerate().filter(|(i, _)| long[*i] > 0) {
+        // Half of the room each, and what the other one doesn't need.
+        let room = (HOST_SHOWN / 2).max(HOST_SHOWN.saturating_sub(long[1 - i]));
+        body += &format!("{name}{}:\n{}\n\n", if *cut || long[i] > room { " (the end of it, the rest is cut off)" } else { "" }, render::escape(&end(text.trim(), room)));
+    }
+    let text = format!("**Host job #{id}**\n\n{}: {status}.\n\n{}", if failed { "Failed" } else { "Done" }, body.trim_end());
     HostResult { report: Some(text), failed, stopped: false }
 }
 
@@ -554,7 +604,7 @@ fn run_host_inner(id: u64, action: &HostAction, cancel: &AtomicBool) -> HostResu
 #[cfg(test)]
 fn run_host(id: u64, action: &HostAction) -> HostResult {
     #[cfg(target_os = "linux")]
-    { run_host_inner(id, action, &AtomicBool::new(false)) }
+    { run_host_inner(id, action, &[], &AtomicBool::new(false)) }
     #[cfg(not(target_os = "linux"))]
     { let _ = action; HostResult::failed(id, "Failed: host jobs are only available on Linux.") }
 }
@@ -742,12 +792,179 @@ mod tests {
         gw.out.private.insert("!room:x".into(), "@alice:x".into());
         gw.job_command("!room:x", "@alice:x", true, "host every 30m /bin/sh relative.sh");
         gw.job_command("!room:x", "@alice:x", true, "host every 30m /bin/sh /nonexistent/x.sh");
+        gw.job_command("!room:x", "@alice:x", true, &format!("host every 30m {file} {file}"));
         assert!(store.list(None, 0).unwrap().contains("No scheduled jobs"));
         gw.job_command("!room:x", "@alice:x", true, &line);
         let list = store.list(None, jobs::now()).unwrap();
         assert!(list.contains("host: job.sh"), "{list}");
         gw.job_command("!room:x", "@alice:x", true, "cancel 1");
         assert!(store.list(None, 0).unwrap().contains("No scheduled jobs"));
+        std::fs::remove_dir_all(base).unwrap();
+    }
+
+    #[test]
+    #[cfg(target_os = "linux")] // host jobs execute only through the Linux runner
+    fn a_host_job_never_uses_what_the_agent_can_change() {
+        use std::os::unix::fs::symlink;
+        let (rt, _, base) = crate::tools::tests::test_rt("host-reach-run");
+        let (mut gw, rx) = super::super::tests::gateway(rt, &base.join("connector"));
+        gw.scheduler.account = "bot".into();
+        gw.out.private.insert("!room:x".into(), "@alice:x".into());
+        let ran = base.join("ran");
+        let file = script(&base, &format!("echo ran > {}", ran.display())).script;
+        let ws = gw.rt.paths.root.clone();
+        symlink("/bin/sh", ws.join("sh")).unwrap();
+        for d in [&ws, &gw.rt.paths.home, &gw.rt.paths.scratch()] { std::fs::copy(&file, d.join("job.sh")).unwrap(); }
+        let store = Store::new(&gw.rt.paths).unwrap();
+        let bad = [
+            format!("{} {file}", ws.join("sh").display()),
+            format!("/bin/sh {}", ws.join("job.sh").display()),
+            format!("/bin/sh {}", gw.rt.paths.home.join("job.sh").display()),
+            format!("/bin/sh {}", gw.rt.paths.scratch().join("job.sh").display()),
+        ];
+        for line in bad {
+            gw.job_command("!room:x", "@alice:x", true, &format!("host every 30m {line}"));
+            assert!(store.list(None, 0).unwrap().contains("No scheduled jobs"), "{line}");
+        }
+
+        // Fine when it's approved, and later a link that the agent can replace.
+        let shell = base.join("sh");
+        symlink("/bin/sh", &shell).unwrap();
+        gw.job_command("!room:x", "@alice:x", true, &format!("host every 1m {} {file}", shell.display()));
+        let run = |gw: &mut Gateway, now: i64| {
+            let (job, occurrence) = store.claim(now, 0, "bot", &["@alice:x".to_string()]).unwrap().unwrap();
+            let id = job.id;
+            gw.start_job(job, occurrence);
+            let r = loop {
+                if let Input::HostJobDone(r) = rx.recv_timeout(Duration::from_secs(10)).unwrap() { break r; }
+            };
+            gw.scheduler.running = None;
+            store.status(id, occurrence, Status::Sent, None).unwrap();
+            r
+        };
+        let now = jobs::now();
+        assert!(run(&mut gw, now + 60).report.is_none() && ran.exists(), "it runs as approved");
+        std::fs::remove_file(&ran).unwrap();
+        std::fs::remove_file(&shell).unwrap();
+        symlink(ws.join("sh"), &shell).unwrap();
+        let r = run(&mut gw, now + 120);
+        assert!(r.failed && r.report.unwrap().contains("The agent can change files there"));
+        assert!(!ran.exists(), "it must not run");
+        std::fs::remove_dir_all(base).unwrap();
+    }
+
+    /// A gateway that's connected, with a host job of this script that's due every minute from 100.
+    #[cfg(target_os = "linux")]
+    fn with_host_job(tag: &str, body: &str) -> (Gateway, mpsc::Receiver<Input>, Store, Destination, std::path::PathBuf) {
+        let (rt, _, base) = crate::tools::tests::test_rt(tag);
+        let (mut gw, rx) = super::super::tests::gateway(rt, &base.join("connector"));
+        let dest = Destination { account: "bot".into(), chat: "!room:x".into(), owner: "@alice:x".into() };
+        gw.scheduler.enabled = true;
+        gw.scheduler.account = "bot".into();
+        gw.allow = vec![dest.owner.clone()];
+        gw.out.conn.ready = true;
+        let store = Store::new(&gw.rt.paths).unwrap();
+        store.add_host(dest.clone(), Schedule::Interval { interval: Interval::new(100, 60).unwrap() }, script(&base, body), 99).unwrap();
+        (gw, rx, store, dest, base)
+    }
+
+    #[cfg(target_os = "linux")]
+    fn claimed(gw: &mut Gateway, store: &Store, now: i64) {
+        let (job, occurrence) = store.claim(now, 0, "bot", &gw.allow).unwrap().unwrap();
+        gw.scheduler.running = Some(Running { id: job.id, occurrence, destination: job.destination, ctl: Controls::new(crate::config::Mode::Auto), deadline: Instant::now() + RUN_LIMIT, host: None });
+    }
+
+    #[test]
+    #[cfg(target_os = "linux")] // host jobs execute only through the Linux runner
+    fn a_failed_host_job_shows_the_end_of_both_streams_with_stderr_first() {
+        let (_, _, base) = crate::tools::tests::test_rt("host-output");
+        let noise = "head -c 20000 /dev/zero | tr '\\0'";
+        let r = run_host(1, &script(&base, &format!("{noise} a; echo last step; {noise} b >&2; echo THE CAUSE >&2; exit 1")));
+        let text = r.report.unwrap();
+        let (err, out) = (text.find("THE CAUSE").expect(&text), text.find("last step").expect(&text));
+        assert!(r.failed && err < out && text.matches("cut off").count() == 2 && text.chars().count() < 3_300, "{text}");
+        // A short one leaves its room to the other.
+        let r = run_host(1, &script(&base, &format!("{noise} a; echo oops >&2; exit 1")));
+        let text = r.report.unwrap();
+        assert!(text.contains("stderr:\noops") && text.matches('a').count() > 2_900, "{text}");
+        assert_eq!((end("abc", 3), end("abcd", 3)), ("abc".into(), "…cd".into()));
+        std::fs::remove_dir_all(base).unwrap();
+    }
+
+    #[test]
+    #[cfg(target_os = "linux")]
+    fn a_host_script_finds_the_files_next_to_it() {
+        let (_, _, base) = crate::tools::tests::test_rt("host-beside");
+        for (interpreter, name, body, helper, text) in [
+            ("sh", "a.sh", "echo \"$0\"; . \"$(dirname \"$0\")/helper.sh\"", "helper.sh", "echo from the helper"),
+            ("python3", "a.py", "import helper; print(__file__)", "helper.py", "print('from the helper')"),
+            ("node", "a.js", "require('./helper'); console.log(__filename)", "helper.js", "console.log('from the helper')"),
+        ] {
+            let Some(program) = crate::sandbox::program(interpreter) else {
+                eprintln!("skipping {interpreter}: it isn't here");
+                continue;
+            };
+            let path = base.join(name);
+            std::fs::write(&path, body).unwrap();
+            std::fs::write(base.join(helper), text).unwrap();
+            let action = HostAction::new(program.display().to_string(), path.display().to_string(), vec![], body.as_bytes()).unwrap();
+            let r = run_host(1, &action);
+            let text = r.report.unwrap();
+            assert!(!r.failed && text.contains("from the helper") && text.contains(&render::escape(&path.display().to_string())), "{interpreter}: {text}");
+        }
+        std::fs::remove_dir_all(base).unwrap();
+    }
+
+    #[test]
+    #[cfg(target_os = "linux")]
+    fn a_crashed_runner_is_reported_and_a_stopped_script_is_not_called_research() {
+        let (mut gw, _rx, store, dest, base) = with_host_job("host-crash", "exit 0");
+        claimed(&mut gw, &store, 100);
+        gw.finish_host_job(HostResult::panic(1));
+        assert!(matches!(gw.scheduler.delivery.as_ref().expect("the owner hears about it").sent_status, Status::Failed));
+        gw.complete_delivery(None, true);
+        claimed(&mut gw, &store, 160);
+        gw.finish_host_job(HostResult { report: None, failed: false, stopped: true });
+        assert!(gw.scheduler.delivery.is_none());
+        let history = store.history(1, Some(&dest), 160).unwrap();
+        assert!(history.contains("· failed · host script failed") && history.contains("· stopped · host script stopped") && !history.contains("research cancelled"), "{history}");
+        std::fs::remove_dir_all(base).unwrap();
+    }
+
+    #[test]
+    #[cfg(target_os = "linux")]
+    fn how_a_run_ended_is_saved_later_if_it_cant_be_now() {
+        let (mut gw, _rx, store, dest, base) = with_host_job("host-unsaved", "exit 0");
+        claimed(&mut gw, &store, 100);
+        let file = jobs::file(&gw.rt.paths, "jobs").unwrap();
+        let good = std::fs::read(&file).unwrap();
+        std::fs::write(&file, "not JSON").unwrap();
+        gw.finish_host_job(HostResult::failed(1, "Failed: the disk is full."));
+        assert!(gw.scheduler.delivery.is_some(), "the message goes out all the same");
+        gw.complete_delivery(None, true);
+        // Not connected, so that it only saves, and starts nothing.
+        gw.out.conn.ready = false;
+        gw.tick_jobs();
+        assert_eq!(gw.scheduler.unsaved.len(), 1, "still not saved");
+        std::fs::write(&file, good).unwrap();
+        assert!(store.claim(160, 0, "bot", &gw.allow).unwrap().is_none(), "the store says it's running");
+        gw.scheduler.next_poll = None;
+        gw.tick_jobs();
+        assert!(gw.scheduler.unsaved.is_empty() && store.history(1, Some(&dest), 160).unwrap().contains("· failed"));
+        assert!(store.claim(160, 0, "bot", &gw.allow).unwrap().is_some(), "it runs again");
+        std::fs::remove_dir_all(base).unwrap();
+    }
+
+    #[test]
+    #[cfg(target_os = "linux")]
+    fn a_host_job_runs_again_soon_after_a_restart() {
+        let (mut gw, _rx, store, dest, base) = with_host_job("host-restart", "sleep 30");
+        let (job, occurrence) = store.claim(100, 0, "bot", &gw.allow).unwrap().unwrap();
+        gw.start_job(job, occurrence);
+        gw.shutdown_jobs();
+        assert!(store.history(1, Some(&dest), 100).unwrap().contains("· stopped · host script stopped"));
+        // The next gateway comes online at 150.
+        assert_eq!(store.claim(160, 150, "bot", &gw.allow).unwrap().expect("it doesn't wait").1, 160);
         std::fs::remove_dir_all(base).unwrap();
     }
 }

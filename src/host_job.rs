@@ -1,9 +1,6 @@
 //! Linux host execution primitive. This is not a sandbox or an authorization boundary.
-use sha2::{Digest, Sha256};
-use std::ffi::CString;
-use std::fs::File;
-use std::io::{self, Read, Write};
-use std::os::fd::{AsRawFd, FromRawFd};
+use std::io::{self, Read};
+use std::os::fd::AsRawFd;
 use std::os::unix::process::CommandExt;
 use std::path::Path;
 use std::process::{Command, ExitStatus, Stdio};
@@ -21,19 +18,7 @@ pub struct Output {
     pub stderr_truncated: bool,
 }
 
-fn pinned(bytes: &[u8], digest: &[u8; 32]) -> io::Result<File> {
-    if Sha256::digest(bytes).as_slice() != digest {
-        return Err(io::Error::new(io::ErrorKind::InvalidData, "script digest mismatch"));
-    }
-    let name = CString::new("host-job").unwrap();
-    let fd = unsafe { libc::memfd_create(name.as_ptr(), libc::MFD_CLOEXEC | libc::MFD_ALLOW_SEALING) };
-    if fd < 0 { return Err(io::Error::last_os_error()); }
-    let mut file = unsafe { File::from_raw_fd(fd) };
-    file.write_all(bytes)?;
-    let seals = libc::F_SEAL_WRITE | libc::F_SEAL_GROW | libc::F_SEAL_SHRINK | libc::F_SEAL_SEAL;
-    if unsafe { libc::fcntl(fd, libc::F_ADD_SEALS, seals) } < 0 { return Err(io::Error::last_os_error()); }
-    Ok(file)
-}
+const PATH: &str = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin";
 
 /// How long to wait for the SIGKILLed leader to become reapable.
 const REAP_DEADLINE: Duration = Duration::from_secs(2);
@@ -85,27 +70,28 @@ fn kill_and_reap(child: &mut std::process::Child, pid: i32, signal_group: bool) 
     }
 }
 
-/// Runs the verified script with an explicitly selected interpreter. argv follows the script path.
-/// Output is retained independently up to `cap` bytes per stream; excess is drained.
+/// Runs a script with an explicitly selected interpreter. argv follows the script path.
+/// The caller has checked that the script is as approved, and that the agent can't change it.
+/// It runs from its own path, not from a copy: only then does it find the files next to it,
+/// and Node.js can't start one that has no path at all.
+/// The last `cap` bytes of each stream are kept, as what went wrong comes at the end.
 /// A stream is flagged truncated if bytes were dropped or if its pipe was still open
 /// (held by an escaped descendant) when the bounded final drain ended.
 ///
 /// `cancel` is polled with the exit and the timeout: once set, the group is killed and reaped
 /// exactly as on a timeout, and `Output::cancelled` is true.
 ///
-/// The child runs with working directory `/` and an empty environment.
+/// The child runs with working directory `/`, and like in cron with only `HOME` and `PATH` in
+/// its environment: the gateway's has keys in it.
 ///
 /// This module is the sole reaper of the child (see `kill_and_reap`).
-pub fn run(bytes: &[u8], digest: &[u8; 32], interpreter: &Path, argv: &[String], timeout: Duration, cap: usize, cancel: &AtomicBool) -> io::Result<Output> {
+pub fn run(script: &Path, interpreter: &Path, argv: &[String], timeout: Duration, cap: usize, cancel: &AtomicBool) -> io::Result<Output> {
     if !interpreter.is_absolute() { return Err(io::Error::new(io::ErrorKind::InvalidInput, "interpreter must be absolute")); }
     if cancel.load(Ordering::SeqCst) { return Err(io::Error::new(io::ErrorKind::Interrupted, "cancelled before it started")); }
-    let script = pinned(bytes, digest)?;
-    let fd = script.as_raw_fd();
     let mut cmd = Command::new(interpreter);
-    cmd.arg(format!("/proc/self/fd/{fd}")).args(argv).env_clear().current_dir("/").stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
-    unsafe { cmd.pre_exec(move || {
+    cmd.arg(script).args(argv).env_clear().env("HOME", crate::config::home_dir()).env("PATH", PATH).current_dir("/").stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
+    unsafe { cmd.pre_exec(|| {
         if libc::setpgid(0, 0) < 0 { return Err(io::Error::last_os_error()); }
-        if libc::fcntl(fd, libc::F_SETFD, 0) < 0 { return Err(io::Error::last_os_error()); }
         Ok(())
     }); }
     let mut child = cmd.spawn()?;
@@ -175,7 +161,7 @@ fn drain<R: Read>(r: &mut R, dst: &mut Vec<u8>, cap: usize, truncated: &mut bool
     let mut buf = [0; 8192];
     for _ in 0..16 { match r.read(&mut buf) {
         Ok(0) => return Ok(Drain::Eof),
-        Ok(n) => { let keep = n.min(cap.saturating_sub(dst.len())); dst.extend_from_slice(&buf[..keep]); *truncated |= keep < n; }
+        Ok(n) => { dst.extend_from_slice(&buf[..n]); let over = dst.len().saturating_sub(cap); dst.drain(..over); *truncated |= over > 0; }
         Err(e) if e.kind() == io::ErrorKind::WouldBlock => return Ok(Drain::WouldBlock),
         Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
         Err(e) => return Err(e),
@@ -187,7 +173,15 @@ fn drain<R: Read>(r: &mut R, dst: &mut Vec<u8>, cap: usize, truncated: &mut bool
 mod tests {
     use super::*;
     fn execute(script: &[u8], timeout: Duration, cap: usize) -> Output {
-        run(script, &Sha256::digest(script).into(), Path::new("/bin/sh"), &[], timeout, cap, &AtomicBool::new(false)).unwrap()
+        with_script(script, |path| run(path, Path::new("/bin/sh"), &[], timeout, cap, &AtomicBool::new(false)).unwrap())
+    }
+    fn with_script<T>(script: &[u8], go: impl FnOnce(&Path) -> T) -> T {
+        static SEQ: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        let path = std::env::temp_dir().join(format!("host-job-{}-{}.sh", std::process::id(), SEQ.fetch_add(1, Ordering::Relaxed)));
+        std::fs::write(&path, script).unwrap();
+        let r = go(&path);
+        let _ = std::fs::remove_file(&path);
+        r
     }
     #[test]
     fn final_drain_exceeds_batch() {
@@ -206,12 +200,6 @@ mod tests {
         assert_eq!(output.stdout.len(), 300000);
         assert_eq!(output.stderr.len(), 300000);
         assert!(!output.stdout_truncated && !output.stderr_truncated);
-    }
-    #[test] fn digest_mismatch() { assert!(pinned(b"x", &[0; 32]).is_err()); }
-    #[test] fn sealed_immutable() {
-        let mut f = pinned(b"abc", &Sha256::digest(b"abc").into()).unwrap();
-        assert!(f.write_all(b"x").is_err());
-        assert_eq!(unsafe { libc::fcntl(f.as_raw_fd(), libc::F_GET_SEALS) } & libc::F_SEAL_WRITE, libc::F_SEAL_WRITE);
     }
     #[test] fn timeout() { assert!(execute(b"sleep 5", Duration::from_millis(50), 100).timed_out); }
     #[test] fn timeout_ignoring_sigterm_returns_promptly() {
@@ -240,11 +228,9 @@ echo hi
         assert_eq!(o.stdout, b"hi\n");
         assert!(o.stdout_truncated && o.stderr_truncated);
     }
-    #[test] fn runs_in_the_root_directory_with_an_empty_environment() {
-        // pwd is `/`; $HOME is unset under the empty environment. (dash sets a default
-        // PATH itself, so it is not asserted.)
-        let o = execute(b"pwd; echo \"[$HOME]\"", Duration::from_secs(2), 100);
-        assert_eq!(o.stdout, b"/\n[]\n");
+    #[test] fn runs_in_the_root_directory_with_little_in_its_environment() {
+        let o = execute(b"pwd; env | cut -d= -f1 | grep -vx -e PWD -e OLDPWD -e SHLVL -e _ | sort; echo ~", Duration::from_secs(2), 1000);
+        assert_eq!(String::from_utf8(o.stdout).unwrap(), format!("/\nHOME\nPATH\n{}\n", crate::config::home_dir().display()));
     }
     #[test] fn cancel_mid_run_kills_the_group_promptly() {
         let cancel = std::sync::Arc::new(AtomicBool::new(false));
@@ -256,7 +242,7 @@ echo hi
         // A member of the group that ignores TERM; the group kill must still take it.
         let script = format!("(trap '' TERM; echo $$ > {0}.tmp; mv {0}.tmp {0}; sleep 30) & echo started; wait", pidfile.display());
         let start = Instant::now();
-        let o = run(script.as_bytes(), &Sha256::digest(script.as_bytes()).into(), Path::new("/bin/sh"), &[], Duration::from_secs(60), 100, &cancel).unwrap();
+        let o = with_script(script.as_bytes(), |path| run(path, Path::new("/bin/sh"), &[], Duration::from_secs(60), 100, &cancel).unwrap());
         assert!(start.elapsed() < Duration::from_secs(5), "took {:?}", start.elapsed());
         assert!(o.cancelled && !o.timed_out);
         assert_eq!(o.stdout, b"started\n");
@@ -271,11 +257,10 @@ echo hi
         assert!(gone, "group member {member} survived the cancel");
     }
     #[test] fn already_cancelled_does_not_start() {
-        let script = b"echo hi";
-        let e = run(script, &Sha256::digest(script).into(), Path::new("/bin/sh"), &[], Duration::from_secs(2), 100, &AtomicBool::new(true)).err().unwrap();
+        let e = run(Path::new("/no/script"), Path::new("/bin/sh"), &[], Duration::from_secs(2), 100, &AtomicBool::new(true)).err().unwrap();
         assert_eq!(e.kind(), io::ErrorKind::Interrupted);
     }
     #[test] fn closed_pipes_not_truncated() { let o = execute(b"echo hi", Duration::from_secs(2), 100); assert!(!o.stdout_truncated && !o.stderr_truncated); }
-    #[test] fn output_cap() { let o = execute(b"printf 123456; printf abcdef >&2", Duration::from_secs(2), 3); assert_eq!(o.stdout, b"123"); assert_eq!(o.stderr, b"abc"); assert!(o.stdout_truncated && o.stderr_truncated); }
+    #[test] fn output_cap() { let o = execute(b"printf 123456; printf abcdef >&2", Duration::from_secs(2), 3); assert_eq!(o.stdout, b"456"); assert_eq!(o.stderr, b"def"); assert!(o.stdout_truncated && o.stderr_truncated); }
     #[test] fn process() { let o = execute(b"printf hello; exit 7", Duration::from_secs(2), 100); assert_eq!(o.stdout, b"hello"); assert_eq!(o.status.code(), Some(7)); }
 }

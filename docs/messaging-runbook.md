@@ -228,18 +228,26 @@ split at spaces; there is no quoting. The agent has no tool for this and can't c
 host job. Only you can, by this command. `!jobs` lists them as `host: script name`, and
 `!jobs cancel 1` removes one.
 
-- **It is not sandboxed.** It runs outside the sandbox with your user's rights, with an empty
-  environment and no input, and is stopped after 120 seconds. The reply when you approve it says
+- **It is not sandboxed.** It runs outside the sandbox with your user's rights and no
+  input, and is stopped after 120 seconds. Of the environment it gets only `HOME`, and a `PATH` with the system's
+  folders: for a program elsewhere, like in `~/.local/bin`, write its full path in the script. The reply when you approve it says
   so, with the interpreter, script, arguments, schedule and the start of the script's SHA-256.
-- **Pinned by digest, the rest is not.** Each run re-reads the file and runs those exact bytes
-  only if their SHA-256 is the one you approved. The interpreter and anything the script calls
-  are not pinned, only the script bytes. If you edit the script, the run fails with "script
+- **Pinned by digest, the rest is not.** Right before each run, the script's SHA-256 has to be the one you
+  approved, or it doesn't run. The interpreter, and files that the script uses, are not pinned. If you edit the script, the run fails with "script
   changed since you approved it". Cancel the job and approve it again. The script runs
-  with working directory `/`.
+  from where it is, so it finds the files next to it, with working directory `/`.
+- **Not from the agent's folders.** The interpreter and script can't be where the agent can change files:
+  the workspace, folders you added, `~/.ezharness`, and with a sandbox also `/tmp`, `/var/tmp` and `/dev/shm`.
+  Links on the way count too, so the Python of a `.venv` in your workspace doesn't work: use `/usr/bin/python3`, or
+  a venv somewhere else. This is checked when you approve the job and before each run. Not checked is what the script
+  itself uses, so don't let it run or load files from those folders. With full access on, the agent can change
+  any file you can.
 - **Silent on success.** A run that exits 0 and prints nothing sends no message, and shows as
   `sent` in `!jobs history`. Anything printed, a non-zero exit, a timeout or a changed script
-  sends `**Host job #1**`, the exit status and up to 3,000 characters of output, to your
-  encrypted chat. Output is untrusted text: control characters are removed and it's never given to a model.
+  sends `**Host job #1**`, the exit status and the last 3,000 characters of output, to your
+  encrypted chat. When it failed, stderr comes first. Output is untrusted text: control characters are removed and it's never given to a model.
+- **Stopped runs.** Restarting the bot, or losing the connection, stops a script that's running. You get no
+  message about that: `!jobs history 1` shows `stopped`, and the job runs again at its next time.
 - **The job store is trusted.** `jobs.json` holds what will be executed: anyone who can write
   to it can run code as the gateway's user. Keep its directory private.
 - **Downgrading.** An ezharness older than this release can't read a job store that holds

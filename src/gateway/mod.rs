@@ -1467,11 +1467,7 @@ impl Gateway {
 
     fn shutdown(&mut self, rx: &Receiver<Input>) {
         log("shutting down".into());
-        self.scheduler.interrupt();
-        // A host script must not outlive the gateway: cancel its runner and
-        // wait briefly for the process group to be killed and reaped.
-        #[cfg(target_os = "linux")]
-        self.scheduler.shutdown_host();
+        self.shutdown_jobs();
         self.voice.cancel(None);
         self.speech.cancel(None);
         let _ = crate::paths::write_atomic(&self.restarting(), b"");

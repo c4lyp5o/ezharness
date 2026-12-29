@@ -185,7 +185,9 @@ pub enum Reason {
     Preempted,
     Delivery,
     ConnectionLost,
+    // Only for host jobs: a release without them can't read these.
     HostJob,
+    HostStopped,
 }
 
 impl Reason {
@@ -200,6 +202,7 @@ impl Reason {
             Self::Delivery => "private delivery failed or could not be confirmed",
             Self::ConnectionLost => "connector unavailable or destination no longer allowed",
             Self::HostJob => "host script failed, timed out or changed since approval",
+            Self::HostStopped => "host script stopped before it finished",
         }
     }
 }
@@ -304,6 +307,70 @@ pub fn read_script(path: &str) -> Result<Vec<u8>, String> {
         return Err("The script is larger than 256 KiB.".into());
     }
     Ok(bytes)
+}
+
+/// Refuse a path that the agent could make lead to something else: one that
+/// goes through any of `folders`, where it can change files. Each link on the
+/// way counts, not only where the path ends: a `.venv/bin/python` in the
+/// workspace is mostly a link to the system's, and the agent can replace it.
+/// Folders are told apart by what they are and not by name, so another mount
+/// of the same folder is found too.
+#[cfg(target_os = "linux")]
+pub fn out_of_reach(what: &str, path: &str, folders: &[PathBuf]) -> Result<(), String> {
+    use std::collections::VecDeque;
+    use std::ffi::OsString;
+    use std::os::unix::fs::MetadataExt;
+    use std::path::Component;
+    fn parts(p: &Path) -> Vec<OsString> {
+        p.components().filter(|c| matches!(c, Component::Normal(_) | Component::ParentDir)).map(|c| c.as_os_str().to_owned()).collect()
+    }
+    let fail = |p: &Path, e: io::Error| format!("Can't check the {what} at {}: {e}", p.display());
+    if !path.starts_with('/') {
+        return Err(format!("The {what} must be an absolute path."));
+    }
+    let mut theirs = vec![];
+    for f in folders {
+        match fs::metadata(f) {
+            Ok(m) => theirs.push((m.dev(), m.ino())),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+            Err(e) => return Err(fail(f, e)),
+        }
+    }
+    let check = |p: &Path, m: &fs::Metadata| if theirs.contains(&(m.dev(), m.ino())) {
+        Err(format!("The {what} is in {}, or a link on the way to it is. The agent can change files there, so it could run its own program outside the sandbox. Use one that is somewhere else.", p.display()))
+    } else {
+        Ok(())
+    };
+    // Without links in it, always.
+    let mut at = PathBuf::from("/");
+    let mut left: VecDeque<OsString> = parts(Path::new(path)).into();
+    let mut links = 0;
+    check(&at, &fs::symlink_metadata(&at).map_err(|e| fail(&at, e))?)?;
+    while let Some(part) = left.pop_front() {
+        if part == ".." {
+            at.pop();
+            continue;
+        }
+        let next = at.join(&part);
+        let meta = fs::symlink_metadata(&next).map_err(|e| fail(&next, e))?;
+        if !meta.is_symlink() {
+            check(&next, &meta)?;
+            at = next;
+            continue;
+        }
+        links += 1;
+        if links > 40 {
+            return Err(format!("The {what} has too many links on the way to it."));
+        }
+        let to = fs::read_link(&next).map_err(|e| fail(&next, e))?;
+        if to.is_absolute() {
+            at = PathBuf::from("/");
+        }
+        for p in parts(&to).into_iter().rev() {
+            left.push_front(p);
+        }
+    }
+    Ok(())
 }
 
 /// What `!jobs host ...` asks for, before the script is read.
@@ -582,6 +649,15 @@ impl Store {
         })
     }
 
+    /// `cancel` for the agent's tool. Host jobs are the user's alone.
+    pub fn cancel_by_agent(&self, id: u64, destination: &Destination) -> Result<String, String> {
+        // A job never becomes a host job, so checking first is enough.
+        if self.with(|state| Ok((state.jobs.iter().any(|j| j.id == id && j.destination == *destination && j.host.is_some()), false)))? {
+            return Err(format!("Job #{id} is a host job. Only the user can cancel it, by sending `!jobs cancel {id}`."));
+        }
+        self.cancel(id, Some(destination))
+    }
+
     pub fn claim(&self, now: i64, online_since: i64, account: &str, allow: &[String]) -> Result<Option<(Job, i64)>, String> {
         self.with(|state| {
             let next = state.jobs.iter_mut().filter_map(|j| {
@@ -668,6 +744,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(target_os = "linux")] // `claim` gives out host jobs only there
     fn host_job_round_trips_and_legacy_store_loads() {
         let (rt, _, base) = crate::tools::tests::test_rt("host-store");
         let store = Store::new(&rt.paths).unwrap();
@@ -712,6 +789,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(unix)] // absolute Unix paths and a symbolic link
     fn scripts_are_read_only_as_small_regular_files_without_links() {
         let (_, _, base) = crate::tools::tests::test_rt("host-script");
         let file = base.join("s.sh");
@@ -725,6 +803,41 @@ mod tests {
         assert!(read_script(base.join("big.sh").to_str().unwrap()).unwrap_err().contains("256 KiB"));
         fs::write(base.join("max.sh"), vec![b'#'; HOST_MAX_SCRIPT as usize]).unwrap();
         assert!(read_script(base.join("max.sh").to_str().unwrap()).is_ok());
+        fs::remove_dir_all(base).unwrap();
+    }
+
+    #[test]
+    #[cfg(target_os = "linux")]
+    fn a_path_through_the_agents_folders_is_refused() {
+        use std::os::unix::fs::symlink;
+        let (_, _, base) = crate::tools::tests::test_rt("host-reach");
+        let (mine, ws) = (base.join("mine"), base.join("ws"));
+        fs::create_dir_all(mine.join("bin")).unwrap();
+        fs::create_dir_all(ws.join(".venv/bin")).unwrap();
+        fs::create_dir_all(base.join("ws-other")).unwrap();
+        for f in ["mine/bin/python", "ws/.venv/bin/own", "ws-other/python"] { fs::write(base.join(f), "").unwrap(); }
+        // From the workspace to a program elsewhere, as a venv has it.
+        symlink(mine.join("bin/python"), ws.join(".venv/bin/python")).unwrap();
+        symlink(ws.join(".venv/bin/python"), mine.join("through")).unwrap();
+        symlink("../ws/.venv/bin/own", mine.join("into")).unwrap();
+        symlink(&ws, mine.join("folder")).unwrap();
+        symlink("bin/python", mine.join("fine")).unwrap();
+        symlink("bin", mine.join("fine-folder")).unwrap();
+        symlink("loop", mine.join("loop")).unwrap();
+        let folders = [ws.clone(), base.join("not-there")];
+        let look = |p: &str| out_of_reach("interpreter", base.join(p).to_str().unwrap(), &folders);
+        for p in ["mine/bin/python", "mine/fine", "mine/fine-folder/python", "mine/../mine/fine", "ws-other/python"] {
+            look(p).unwrap_or_else(|e| panic!("{p}: {e}"));
+        }
+        for p in ["ws/.venv/bin/own", "ws/.venv/bin/python", "mine/through", "mine/into", "mine/folder/.venv/bin/python", "mine/../ws/.venv/bin/own", "ws/../mine/bin/python"] {
+            assert!(look(p).expect_err(p).contains("The agent can change files there"), "{p}");
+        }
+        assert!(look("mine/loop").unwrap_err().contains("too many links"));
+        assert!(look("mine/missing").unwrap_err().contains("Can't check"));
+        assert!(out_of_reach("interpreter", "bin/sh", &folders).is_err());
+        out_of_reach("interpreter", "/bin/sh", &folders).unwrap();
+        // A folder that is the workspace itself, and one with all in it.
+        assert!(out_of_reach("interpreter", "/bin/sh", &["/".into()]).is_err());
         fs::remove_dir_all(base).unwrap();
     }
 

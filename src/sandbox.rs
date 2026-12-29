@@ -703,6 +703,20 @@ impl Sandbox {
         self.project.iter().flat_map(|d| [d.join("scratch"), d.join("skills")]).collect()
     }
 
+    /// Where the agent can change files: by its tools and commands. A program
+    /// in there must not run outside the sandbox by itself (see `!jobs host`).
+    /// Whatever `build` and `landlock_paths` make writable has to be in here.
+    #[cfg(target_os = "linux")]
+    pub fn agent_folders(&self) -> Vec<PathBuf> {
+        let mut found = vec![self.root.clone(), self.cache_dir.clone()];
+        found.extend(self.rw.iter().chain(&self.folders.0).chain(&self.project).cloned());
+        if self.active() {
+            // With bubblewrap only `own_tmp`, which is in `/tmp`.
+            found.extend(["/tmp", "/var/tmp", "/dev/shm"].map(PathBuf::from));
+        }
+        found
+    }
+
     /// What Landlock lets commands read, and write. It can't hide a folder in
     /// another, so of the workspace's folder only what everyone may use.
     fn landlock_paths(&self) -> (Vec<PathBuf>, Vec<PathBuf>) {
@@ -1520,6 +1534,36 @@ mod tests {
                 let _ = std::fs::remove_dir_all(p);
                 let _ = std::fs::remove_file(p);
             }
+        }
+    }
+
+    #[test]
+    #[cfg(target_os = "linux")]
+    fn all_that_commands_can_write_is_in_the_agents_folders() {
+        let base = std::env::temp_dir().join(format!("ezh-agent-folders-{}", std::process::id()));
+        let _cleanup = Cleanup(vec![base.clone()]);
+        let (state, picked) = (base.join("home/projects/x"), base.join("picked"));
+        for d in ["ws/.git", "ws/.ezharness/scratch", "home/cache", "home/projects/x/scratch", "home/projects/x/skills", "picked/repo/.git"] {
+            std::fs::create_dir_all(base.join(d)).unwrap();
+        }
+        for f in crate::paths::NOTES {
+            std::fs::write(state.join(f), "x").unwrap();
+        }
+        let root = base.join("ws");
+        let mut sb = Sandbox::detect(SandboxPref::Off, &root, &base.join("home/cache"), &[], std::slice::from_ref(&picked), true).with(Folders(vec![picked.clone()])).project(&state);
+        // Only its arguments are looked at, so bubblewrap needn't be here.
+        sb.backend = Backend::Bwrap;
+        let mine = sb.agent_folders();
+        let known = |p: &Path| mine.iter().any(|m| p.starts_with(m));
+        let c = sb.command("true", &root, true);
+        let args: Vec<_> = c.get_args().collect();
+        let own = own_tmp(&root);
+        let writable: Vec<&Path> = args.windows(2).filter(|w| w[0] == "--bind").map(|w| Path::new(w[1])).filter(|p| Some(*p) != own.as_deref()).collect();
+        for p in [&root, &picked, &state.join("scratch"), &state.join("MEMORY.md")] {
+            assert!(writable.contains(&p.as_path()), "{p:?} isn't in {writable:?}");
+        }
+        for p in writable.into_iter().chain(sb.landlock_paths().1.iter().map(PathBuf::as_path)) {
+            assert!(known(p), "commands can write to {p:?}");
         }
     }
 

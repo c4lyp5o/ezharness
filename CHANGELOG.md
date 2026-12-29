@@ -5,6 +5,13 @@ and versions follow [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Added
+
+- **Host jobs.** Run a script of yours on a schedule, on the computer that the bot runs on: send
+  `!jobs host every 30m /usr/bin/python3 /home/you/check.py` in your encrypted chat. You hear about it when it prints
+  something or fails. It runs outside the sandbox, and only you can add or cancel one. Linux only.
+  [How it works](docs/messaging-runbook.md#host-jobs)
+
 ## [1.0.0] - 2026-12-27
 
 The first stable release. ezharness is an AI assistant that works on your own computer: give it a folder and a task,

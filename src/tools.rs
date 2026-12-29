@@ -1644,7 +1644,7 @@ fn remind(ctx: &ToolCtx, args: &Value) -> Result<ToolResult, String> {
             let id = req(args, "id")?;
             match reminders::id(id) {
                 Some(id) => reminders::cancel(p, id, Some(&to))?,
-                None => jobs::Store::new(p)?.cancel(jobs::job_id(id)?, Some(&to))?,
+                None => jobs::Store::new(p)?.cancel_by_agent(jobs::job_id(id)?, &to)?,
             }
         }
         "set" => {
@@ -1778,6 +1778,29 @@ pub mod tests {
         let ctl = Controls::new(Mode::Auto);
         ctl.user_answers.store(true, std::sync::atomic::Ordering::Relaxed);
         (rt, ctl, base)
+    }
+
+    #[test]
+    fn the_agent_cancels_research_but_not_host_jobs() {
+        use crate::jobs;
+        let (rt, ctl, base) = test_rt("cancel-host");
+        let to = jobs::Destination { account: "bot".into(), chat: "chat".into(), owner: "owner".into() };
+        *crate::rt::lock(&ctl.reminds) = Some(to.clone());
+        let store = jobs::Store::new(&rt.paths).unwrap();
+        let action = jobs::HostAction::new("/bin/sh".into(), "/check.sh".into(), vec![], b"x").unwrap();
+        let host = store.add_host(to.clone(), jobs::Schedule::Interval { interval: jobs::Interval::new(100, 60).unwrap() }, action, 99).unwrap();
+        let news = store.add_interval(to.clone(), jobs::Interval::new(100, 60).unwrap(), "news", 99).unwrap();
+        let cfg = AiConfig { reminds: true, ..Default::default() };
+        let (tx, _rx) = std::sync::mpsc::channel();
+        let ctx = ToolCtx { rt: &rt, cfg: &cfg, ctl: &ctl, tx: &tx, call_id: "c", depth: 0, interactive: true, plugins: &[] };
+        let cancel = |id: u64| remind(&ctx, &json!({"action": "cancel", "id": id.to_string()}));
+        assert!(cancel(host).err().unwrap().contains("Only the user can cancel it"));
+        assert!(store.active(host).unwrap(), "the host job stays");
+        cancel(news).unwrap();
+        assert!(!store.active(news).unwrap());
+        // The user's own command still can.
+        store.cancel(host, Some(&to)).unwrap();
+        std::fs::remove_dir_all(base).unwrap();
     }
 
     #[test]
