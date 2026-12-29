@@ -38,6 +38,8 @@ pub enum Input {
     /// An agent event for a chat.
     Agent(String, Ev),
     JobDone(Result<String, String>),
+    /// A host job ended: what to tell the owner (None when it ran silently) and whether it failed.
+    HostJobDone(scheduled::HostResult),
     VoiceDone(Result<String, String>),
     SpeechDone(Arc<std::sync::atomic::AtomicBool>, Result<(Vec<u8>, u64), String>),
 }
@@ -479,6 +481,7 @@ impl Gateway {
             Input::Conn(..) | Input::ConnExit(_) => {}
             Input::Agent(chat, ev) => self.on_agent(&chat, ev),
             Input::JobDone(outcome) => self.finish_job(outcome),
+            Input::HostJobDone(result) => self.finish_host_job(result),
             Input::VoiceDone(transcript) => self.finish_voice(transcript),
             Input::SpeechDone(which, result) => self.finish_speech(which, result),
         }
@@ -1465,6 +1468,10 @@ impl Gateway {
     fn shutdown(&mut self, rx: &Receiver<Input>) {
         log("shutting down".into());
         self.scheduler.interrupt();
+        // A host script must not outlive the gateway: cancel its runner and
+        // wait briefly for the process group to be killed and reaped.
+        #[cfg(target_os = "linux")]
+        self.scheduler.shutdown_host();
         self.voice.cancel(None);
         self.speech.cancel(None);
         let _ = crate::paths::write_atomic(&self.restarting(), b"");

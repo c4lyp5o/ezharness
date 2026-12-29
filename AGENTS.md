@@ -29,7 +29,10 @@ are remembered in one SQLite file.
 5. **Prove a regression test catches the bug.** Undo the fix, watch the test fail, restore it.
 6. **Don't weaken the walls.** A new tool that takes a path goes through `resolve` in
    `src/tools/gate.rs`. Anything that runs a program goes through the sandbox. Every approval goes
-   through `tools::ask`.
+   through `tools::ask`. The one exception is an owner-approved host job (`!jobs host`,
+   docs/messaging-runbook.md § Host jobs): the owner approves it by chat command in their
+   verified encrypted DM, never the agent, and it runs the digest-pinned script outside the sandbox.
+   Don't add another way to create one.
 7. **The safety check never says yes to an attack.** After changing `src/checker.rs` or its
    prompt, run `the_model_decides_well` (DEVELOPER.md § With a real model) a few times.
 

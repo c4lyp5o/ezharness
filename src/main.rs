@@ -9,6 +9,8 @@ mod doctor;
 mod gateway;
 mod git;
 mod hooks;
+#[cfg(target_os = "linux")]
+mod host_job;
 mod jobs;
 mod reminders;
 mod journal;

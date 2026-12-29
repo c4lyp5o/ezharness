@@ -214,6 +214,37 @@ is at the next scheduled time. The bot answers with ‚úÖ and the first run, or ‚ù
 - **Where it goes.** A digest goes to the original encrypted chat, after the connector checks that
   only you and the bot are joined. A delivery already sent to Matrix can remain after cancellation.
 
+## Host jobs
+
+A host job runs a script you chose, on the computer that runs the gateway, on a schedule. Send
+one of these in your verified encrypted direct chat with the bot, the same chat as `!jobs add`:
+
+- `!jobs host every 30m /usr/bin/python3 /home/me/check.py --quiet` (from `1m` to `24h`, like `90m` or `2h`)
+- `!jobs host daily 07:00 +08:00 /bin/sh /home/me/backup-check.sh`
+
+The interpreter and script need absolute paths. The script is a regular file of at most 256 KiB
+(its last path part can't be a symbolic link), with up to 16 arguments of 256 bytes. Arguments are
+split at spaces; there is no quoting. The agent has no tool for this and can't create or change a
+host job. Only you can, by this command. `!jobs` lists them as `host: script name`, and
+`!jobs cancel 1` removes one.
+
+- **It is not sandboxed.** It runs outside the sandbox with your user's rights, with an empty
+  environment and no input, and is stopped after 120 seconds. The reply when you approve it says
+  so, with the interpreter, script, arguments, schedule and the start of the script's SHA-256.
+- **Pinned by digest, the rest is not.** Each run re-reads the file and runs those exact bytes
+  only if their SHA-256 is the one you approved. The interpreter and anything the script calls
+  are not pinned, only the script bytes. If you edit the script, the run fails with "script
+  changed since you approved it". Cancel the job and approve it again. The script runs
+  with working directory `/`.
+- **Silent on success.** A run that exits 0 and prints nothing sends no message, and shows as
+  `sent` in `!jobs history`. Anything printed, a non-zero exit, a timeout or a changed script
+  sends `**Host job #1**`, the exit status and up to 3,000 characters of output, to your
+  encrypted chat. Output is untrusted text: control characters are removed and it's never given to a model.
+- **The job store is trusted.** `jobs.json` holds what will be executed: anyone who can write
+  to it can run code as the gateway's user. Keep its directory private.
+- **Downgrading.** An ezharness older than this release can't read a job store that holds
+  interval or host jobs. Cancel them before you roll back.
+
 ## Update or roll back the gateway
 
 1. Build and check the new pair in a [staging directory](install.md#try-a-build-on-the-side).

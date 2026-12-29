@@ -77,6 +77,94 @@ impl Daily {
     }
 }
 
+/// An interval in seconds, anchored at its first occurrence (Unix seconds).
+/// Occurrences before the anchor do not exist.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(try_from = "IntervalData", into = "IntervalData")]
+pub struct Interval {
+    anchor: i64,
+    seconds: i64,
+}
+
+#[derive(Clone, Copy, Serialize, Deserialize)]
+struct IntervalData { anchor: i64, seconds: i64 }
+
+impl TryFrom<IntervalData> for Interval {
+    type Error = String;
+    fn try_from(value: IntervalData) -> Result<Self, Self::Error> {
+        Self::new(value.anchor, value.seconds)
+    }
+}
+
+impl From<Interval> for IntervalData {
+    fn from(value: Interval) -> Self {
+        Self { anchor: value.anchor, seconds: value.seconds }
+    }
+}
+
+impl Interval {
+    pub fn new(anchor: i64, seconds: i64) -> Result<Self, String> {
+        if seconds <= 0 { return Err("Interval must be positive.".into()); }
+        Ok(Self { anchor, seconds })
+    }
+
+    /// Latest occurrence at or before now, if the schedule has started.
+    pub fn latest(self, now: i64) -> Option<i64> {
+        if now < self.anchor { return None; }
+        let elapsed = i128::from(now) - i128::from(self.anchor);
+        Some((i128::from(self.anchor) + elapsed / i128::from(self.seconds) * i128::from(self.seconds)) as i64)
+    }
+
+    /// First occurrence strictly after now, or None if it exceeds i64.
+    pub fn next(self, now: i64) -> Option<i64> {
+        match self.latest(now) {
+            None => Some(self.anchor),
+            Some(latest) => latest.checked_add(self.seconds),
+        }
+    }
+}
+
+/// Stored using the legacy `daily` key or the new `interval` key.
+#[derive(Clone, Copy, Deserialize, Serialize)]
+#[serde(untagged)]
+pub enum Schedule {
+    Daily { daily: Daily },
+    Interval { interval: Interval },
+}
+
+impl Schedule {
+    /// For the reply that approves a job: how often, and the first run.
+    pub fn describe(self, now: i64) -> String {
+        match self {
+            Self::Daily { daily } => format!("every day at {}, next run {}", daily.label(), self.next_label(now)),
+            Self::Interval { interval } => {
+                let s = interval.seconds;
+                let every = if s % 3600 == 0 { format!("{}h", s / 3600) } else if s % 60 == 0 { format!("{}m", s / 60) } else { format!("{s}s") };
+                format!("every {every}, first run {}", self.timestamp(interval.anchor))
+            }
+        }
+    }
+
+    fn latest(self, now: i64) -> Option<i64> {
+        match self { Self::Daily { daily } => Some(daily.latest(now)), Self::Interval { interval } => interval.latest(now) }
+    }
+    fn previous(self, at: i64) -> Option<i64> {
+        match self { Self::Daily { .. } => at.checked_sub(DAY), Self::Interval { interval } => at.checked_sub(interval.seconds).filter(|t| *t >= interval.anchor) }
+    }
+    fn next_at(self, now: i64) -> Option<i64> {
+        match self { Self::Daily { daily } => daily.latest(now).checked_add(DAY), Self::Interval { interval } => interval.next(now) }
+    }
+    fn timestamp(self, at: i64) -> String {
+        match self { Self::Daily { daily } => daily.timestamp(at), Self::Interval { .. } if at >= 0 => format!("{} UTC", crate::session::fmt_utc(at as u64)), Self::Interval { .. } => format!("{at} UTC seconds") }
+    }
+    fn next_label(self, now: i64) -> String {
+        self.next_at(now).map(|at| self.timestamp(at)).unwrap_or_else(|| "none".into())
+    }
+    fn label(self) -> String {
+        match self { Self::Daily { daily } => format!("daily {}", daily.label()), Self::Interval { interval } => format!("every {} seconds from {}", interval.seconds, interval.anchor) }
+    }
+}
+
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub struct Destination {
     pub account: String,
@@ -97,6 +185,7 @@ pub enum Reason {
     Preempted,
     Delivery,
     ConnectionLost,
+    HostJob,
 }
 
 impl Reason {
@@ -110,6 +199,7 @@ impl Reason {
             Self::Preempted => "research cancelled",
             Self::Delivery => "private delivery failed or could not be confirmed",
             Self::ConnectionLost => "connector unavailable or destination no longer allowed",
+            Self::HostJob => "host script failed, timed out or changed since approval",
         }
     }
 }
@@ -128,19 +218,162 @@ impl Status {
     }
 }
 
+/// A program the owner approved from chat. It runs on the host, outside the
+/// sandbox, with the owner's rights, only while its file still has this digest.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub struct HostAction {
+    /// Absolute path of the interpreter.
+    pub interpreter: String,
+    /// Absolute path of the script.
+    pub script: String,
+    pub args: Vec<String>,
+    /// SHA-256 of the approved script, in lowercase hex.
+    pub sha256: String,
+}
+
+pub const HOST_MAX_ARGS: usize = 16;
+pub const HOST_MAX_ARG_BYTES: usize = 256;
+pub const HOST_MAX_SCRIPT: u64 = 256 * 1024;
+
+fn hostile(c: char) -> bool {
+    c.is_control() || matches!(c, '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}' | '\u{200e}' | '\u{200f}' | '\u{061c}')
+}
+
+impl HostAction {
+    pub fn new(interpreter: String, script: String, args: Vec<String>, bytes: &[u8]) -> Result<Self, String> {
+        use sha2::{Digest, Sha256};
+        let sha256 = Sha256::digest(bytes).iter().map(|b| format!("{b:02x}")).collect();
+        let action = Self { interpreter, script, args, sha256 };
+        action.validate()?;
+        Ok(action)
+    }
+
+    pub fn validate(&self) -> Result<(), String> {
+        for (what, path) in [("interpreter", &self.interpreter), ("script", &self.script)] {
+            if !path.starts_with('/') || path.len() > 4096 || path.contains(hostile) {
+                return Err(format!("The {what} must be an absolute path."));
+            }
+        }
+        if self.args.len() > HOST_MAX_ARGS {
+            return Err(format!("Use at most {HOST_MAX_ARGS} arguments."));
+        }
+        if self.args.iter().any(|a| a.len() > HOST_MAX_ARG_BYTES || a.contains(hostile)) {
+            return Err(format!("Each argument must be at most {HOST_MAX_ARG_BYTES} bytes, without control characters."));
+        }
+        self.digest().map(|_| ())
+    }
+
+    /// The approved digest as bytes.
+    pub fn digest(&self) -> Result<[u8; 32], String> {
+        let hex = self.sha256.as_bytes();
+        let bad = || "The stored script digest is not valid.".to_string();
+        if hex.len() != 64 { return Err(bad()); }
+        let mut out = [0u8; 32];
+        for (i, pair) in hex.chunks(2).enumerate() {
+            let digit = |b: u8| match b { b'0'..=b'9' => Some(b - b'0'), b'a'..=b'f' => Some(b - b'a' + 10), _ => None };
+            out[i] = digit(pair[0]).zip(digit(pair[1])).map(|(h, l)| h << 4 | l).ok_or_else(bad)?;
+        }
+        Ok(out)
+    }
+
+    /// The script's file name, safe to show.
+    pub fn name(&self) -> String {
+        let base = self.script.rsplit('/').next().unwrap_or_default();
+        base.chars().filter(|c| !hostile(*c)).take(60).collect()
+    }
+}
+
+/// Read a script for approval or for a run: a regular file of at most 256 KiB,
+/// whose last path component is not a symbolic link.
+pub fn read_script(path: &str) -> Result<Vec<u8>, String> {
+    if !path.starts_with('/') {
+        return Err("The script must be an absolute path.".into());
+    }
+    let fail = |e: io::Error| format!("Can't read the script: {e}");
+    let file = OpenOptions::new().read(true).custom_flags(crate::os::O_NOFOLLOW | crate::os::O_NONBLOCK).open(path).map_err(fail)?;
+    let meta = file.metadata().map_err(fail)?;
+    if !meta.is_file() {
+        return Err("The script must be a regular file.".into());
+    }
+    if meta.len() > HOST_MAX_SCRIPT {
+        return Err("The script is larger than 256 KiB.".into());
+    }
+    let mut bytes = Vec::new();
+    file.take(HOST_MAX_SCRIPT + 1).read_to_end(&mut bytes).map_err(fail)?;
+    if bytes.len() as u64 > HOST_MAX_SCRIPT {
+        return Err("The script is larger than 256 KiB.".into());
+    }
+    Ok(bytes)
+}
+
+/// What `!jobs host ...` asks for, before the script is read.
+pub struct HostRequest {
+    pub schedule: Schedule,
+    pub interpreter: String,
+    pub script: String,
+    pub args: Vec<String>,
+}
+
+/// `every 30m|2h INTERPRETER SCRIPT [ARGS]` or `daily HH:MM +HH:MM INTERPRETER SCRIPT [ARGS]`.
+/// Arguments are split at whitespace; there is no quoting.
+pub fn host_args(args: &str, now: i64) -> Result<HostRequest, String> {
+    let usage = "Use `host every 30m|2h INTERPRETER SCRIPT [ARGS]` or `host daily HH:MM +HH:MM INTERPRETER SCRIPT [ARGS]`.";
+    let mut words = args.split_whitespace();
+    let mut next = || words.next().ok_or_else(|| usage.to_string());
+    let schedule = match next()? {
+        "every" => {
+            let every = next()?;
+            let (n, unit) = every.strip_suffix('m').map(|n| (n, 60)).or_else(|| every.strip_suffix('h').map(|n| (n, 3600))).unwrap_or(("", 0));
+            let n: i64 = if n.is_empty() || !n.bytes().all(|b| b.is_ascii_digit()) || n.len() > 4 { 0 } else { n.parse().unwrap_or(0) };
+            let seconds = n * unit;
+            if !(60..=DAY).contains(&seconds) {
+                return Err("The interval must be from 1m to 24h, like `30m` or `2h`.".into());
+            }
+            // The first run is one interval after approval.
+            let anchor = now.checked_add(seconds).ok_or("The time is out of range.")?;
+            Schedule::Interval { interval: Interval::new(anchor, seconds)? }
+        }
+        "daily" => {
+            let time = next()?;
+            Schedule::Daily { daily: Daily::parse(time, next()?)? }
+        }
+        _ => return Err(usage.into()),
+    };
+    let interpreter = next()?.to_string();
+    let script = next()?.to_string();
+    let args: Vec<String> = words.map(str::to_owned).collect();
+    // Same checks as at run time.
+    HostAction { interpreter: interpreter.clone(), script: script.clone(), args: args.clone(), sha256: "0".repeat(64) }.validate()?;
+    Ok(HostRequest { schedule, interpreter, script, args })
+}
+
 #[derive(Clone, Deserialize, Serialize)]
 pub struct Job {
     pub id: u64,
     pub destination: Destination,
+    /// Empty for host jobs, and then left out of the file, so that a release
+    /// without host jobs fails to load the store instead of researching nothing.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
     pub prompt: String,
-    daily: Daily,
+    #[serde(flatten)]
+    schedule: Schedule,
     created: i64,
     last: Option<Run>,
     #[serde(default)]
     history: Vec<Run>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub host: Option<HostAction>,
 }
 
 impl Job {
+    /// What the job is about, safe to show: its prompt, or the host script's name.
+    fn about(&self, max: usize) -> String {
+        match &self.host {
+            Some(host) => format!("host: {}", host.name()),
+            None => self.prompt.split_whitespace().collect::<Vec<_>>().join(" ").chars().filter(|c| !hostile(*c)).take(max).collect(),
+        }
+    }
+
     fn runs(&self) -> Vec<&Run> {
         let mut runs: Vec<_> = self.last.iter().chain(&self.history).collect();
         runs.sort_by_key(|run| std::cmp::Reverse(run.occurrence));
@@ -154,6 +387,7 @@ impl Job {
         self.history.truncate(HISTORY);
     }
 
+    // Creation itself is not an eligible occurrence, even when it equals the anchor.
     fn pending(&self, occurrence: i64) -> bool {
         occurrence > self.created && self.last.iter().chain(&self.history).all(|r| occurrence > r.occurrence)
     }
@@ -163,7 +397,7 @@ impl Job {
         let reason = run.reason.map(Reason::label).or_else(|| {
             (status == "interrupted").then_some("gateway exited before confirming completion")
         });
-        let due = self.daily.timestamp(run.occurrence);
+        let due = self.schedule.timestamp(run.occurrence);
         match reason {
             Some(reason) => format!("{due} · {status} · {reason}"),
             None => format!("{due} · {status}"),
@@ -247,15 +481,34 @@ impl Store {
     }
 
     pub fn add(&self, destination: Destination, daily: Daily, prompt: &str, now: i64) -> Result<u64, String> {
+        self.add_schedule(destination, Schedule::Daily { daily }, prompt, now)
+    }
+
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub fn add_interval(&self, destination: Destination, interval: Interval, prompt: &str, now: i64) -> Result<u64, String> {
+        self.add_schedule(destination, Schedule::Interval { interval }, prompt, now)
+    }
+
+    /// An owner-approved program, run on the host. Only chat commands call this.
+    pub fn add_host(&self, destination: Destination, schedule: Schedule, action: HostAction, now: i64) -> Result<u64, String> {
+        action.validate()?;
+        self.push(destination, schedule, "", Some(action), now)
+    }
+
+    fn add_schedule(&self, destination: Destination, schedule: Schedule, prompt: &str, now: i64) -> Result<u64, String> {
         if prompt.is_empty() || prompt.len() > 2_000 {
             return Err("Enter a research prompt of 1–2,000 bytes.".into());
         }
+        self.push(destination, schedule, prompt, None, now)
+    }
+
+    fn push(&self, destination: Destination, schedule: Schedule, prompt: &str, host: Option<HostAction>, now: i64) -> Result<u64, String> {
         self.with(|state| {
             if state.jobs.len() >= MAX_JOBS {
                 return Err(format!("This workspace already has {MAX_JOBS} jobs. Cancel one first."));
             }
             state.next_id = state.next_id.checked_add(1).ok_or("Job IDs exhausted.")?;
-            state.jobs.push(Job { id: state.next_id, destination, prompt: prompt.into(), daily, created: now, last: None, history: vec![] });
+            state.jobs.push(Job { id: state.next_id, destination, prompt: prompt.into(), schedule, created: now, last: None, history: vec![], host });
             Ok((state.next_id, true))
         })
     }
@@ -263,15 +516,13 @@ impl Store {
     pub fn list(&self, destination: Option<&Destination>, now: i64) -> Result<String, String> {
         self.with(|state| {
             let lines = state.jobs.iter().filter(|j| destination.is_none_or(|d| j.destination == *d)).map(|j| {
-                let prompt: String = j.prompt.split_whitespace().collect::<Vec<_>>().join(" ").chars()
-                    .filter(|c| !c.is_control() && !matches!(c, '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}'))
-                    .take(100).collect();
+                let prompt = j.about(100);
                 let runs = j.runs();
                 let latest = runs.first();
                 let status = latest.map_or("scheduled", |r| r.status.label(now - r.occurrence));
-                let next = j.daily.next(now);
+                let next = j.schedule.next_label(now);
                 let last = latest.map_or_else(String::new, |run| format!("\nLast run: {}", j.run_label(run, now)));
-                format!("#{} · daily {} · {status} · {}\nNext scheduled: {next}{last}", j.id, j.daily.label(), crate::gateway::escape_text(&prompt))
+                format!("#{} · {} · {status} · {}\nNext scheduled: {next}{last}", j.id, j.schedule.label(), crate::gateway::escape_text(&prompt))
             }).collect::<Vec<_>>();
             Ok((if lines.is_empty() { "No scheduled jobs.".into() } else { lines.join("\n\n") }, false))
         })
@@ -280,11 +531,9 @@ impl Store {
     /// The job of a chat that runs next: its number, what it's about, and when.
     pub fn upcoming(&self, destination: &Destination, now: i64) -> Result<Option<String>, String> {
         self.with(|state| {
-            let next = state.jobs.iter().filter(|j| j.destination == *destination).min_by_key(|j| j.daily.latest(now)).map(|j| {
-                let about: String = j.prompt.split_whitespace().collect::<Vec<_>>().join(" ").chars()
-                    .filter(|c| !c.is_control() && !matches!(c, '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}'))
-                    .take(40).collect();
-                format!("#{} {} · {}", j.id, crate::gateway::escape_text(&about), j.daily.next(now))
+            let next = state.jobs.iter().filter(|j| j.destination == *destination).filter_map(|j| j.schedule.next_at(now).map(|at| (at, j))).min_by_key(|(at, _)| *at).map(|(_, j)| j).map(|j| {
+                let about = j.about(40);
+                format!("#{} {} · {}", j.id, crate::gateway::escape_text(&about), j.schedule.next_label(now))
             });
             Ok((next, false))
         })
@@ -296,7 +545,8 @@ impl Store {
                 .ok_or_else(|| format!("No scheduled job #{id} here."))?;
             let runs = job.runs().into_iter().map(|run| job.run_label(run, now)).collect::<Vec<_>>();
             let history = if runs.is_empty() { "No runs recorded.".into() } else { runs.join("\n\n") };
-            Ok((format!("Job #{id} · recent runs\n\n{history}"), false))
+            let title = if job.host.is_some() { format!("Job #{id} · {} · recent runs", crate::gateway::escape_text(&job.about(40))) } else { format!("Job #{id} · recent runs") };
+            Ok((format!("{title}\n\n{history}"), false))
         })
     }
 
@@ -305,11 +555,14 @@ impl Store {
         self.with(|state| {
             let mut changed = false;
             for j in state.jobs.iter_mut().filter(|j| j.destination.account == account && allow.contains(&j.destination.owner)) {
-                let latest = j.daily.latest(now);
-                let expired = now - latest >= LATE;
-                let occurrence = if expired || latest < online_since { latest } else { latest - DAY };
+                let Some(latest) = j.schedule.latest(now) else { continue };
+                let expired = now.saturating_sub(latest) >= LATE;
+                let occurrence = if expired || latest < online_since { Some(latest) } else { j.schedule.previous(latest) };
+                let Some(occurrence) = occurrence else { continue };
                 if j.pending(occurrence) {
                     let reason = if occurrence < online_since { Reason::Offline } else { Reason::WindowElapsed };
+                    // Keep last available for status updates to an active run, even
+                    // when newer intervals have elapsed during research or delivery.
                     j.push_history(Run { occurrence, status: Status::Skipped, reason: Some(reason) });
                     changed = true;
                 }
@@ -332,9 +585,15 @@ impl Store {
     pub fn claim(&self, now: i64, online_since: i64, account: &str, allow: &[String]) -> Result<Option<(Job, i64)>, String> {
         self.with(|state| {
             let next = state.jobs.iter_mut().filter_map(|j| {
-                let occurrence = j.daily.latest(now);
-                (occurrence >= online_since && now - occurrence < LATE && j.pending(occurrence)
-                    && j.destination.account == account && allow.contains(&j.destination.owner))
+                let occurrence = j.schedule.latest(now)?;
+                (occurrence >= online_since && now.saturating_sub(occurrence) < LATE && j.pending(occurrence)
+                    // Runs claimed in this session can still be active even after GRACE.
+                    // Only recover an interrupted run from before this connector came online.
+                    && !j.last.as_ref().is_some_and(|r| matches!(r.status, Status::Running | Status::Sending)
+                        && !(r.occurrence < online_since && now.saturating_sub(r.occurrence) > GRACE))
+                    && j.destination.account == account && allow.contains(&j.destination.owner)
+                    // Host jobs execute only through the Linux runner.
+                    && (j.host.is_none() || cfg!(target_os = "linux")))
                     .then_some((occurrence, j))
             }).min_by_key(|(occurrence, j)| (*occurrence, j.id));
             if let Some((occurrence, j)) = next {
@@ -383,6 +642,174 @@ pub fn now() -> i64 { crate::session::now() as i64 }
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn dest() -> Destination { Destination { account: "bot".into(), chat: "chat".into(), owner: "owner".into() } }
+
+    #[test]
+    fn host_commands_parse_and_reject() {
+        let ok = host_args("every 30m /usr/bin/python3 /opt/check.py --fast x", 1_000).unwrap();
+        assert_eq!((ok.interpreter.as_str(), ok.script.as_str(), ok.args.as_slice()), ("/usr/bin/python3", "/opt/check.py", ["--fast".to_string(), "x".to_string()].as_slice()));
+        assert!(ok.schedule.describe(1_000).starts_with("every 30m, first run 1970-01-01T00:46:40Z"));
+        assert!(host_args("every 24h /bin/sh /s.sh", 0).is_ok() && host_args("every 1m /bin/sh /s.sh", 0).is_ok());
+        let daily = host_args("daily 07:00 +08:00 /bin/sh /s.sh", 0).unwrap();
+        assert!(daily.schedule.describe(0).starts_with("every day at 07:00 UTC+08:00"));
+        let bad = [
+            "every 0m /bin/sh /s.sh", "every 25h /bin/sh /s.sh", "every 1441m /bin/sh /s.sh", "every 30s /bin/sh /s.sh", "every m /bin/sh /s.sh",
+            "every -5m /bin/sh /s.sh", "every 30 /bin/sh /s.sh", "every 30m", "every 30m /bin/sh", "daily 7am +08:00 /bin/sh /s.sh",
+            "daily 07:00 /bin/sh /s.sh", "weekly /bin/sh /s.sh", "", "every 30m sh /s.sh", "every 30m /bin/sh s.sh", "every 30m /bin/sh ./s.sh",
+            "every 30m /bin/sh /s.sh a\u{0}b", "every 30m /bin/sh /s.sh a\u{202e}b",
+        ];
+        for text in bad { assert!(host_args(text, 0).is_err(), "{text:?}"); }
+        let long = "x".repeat(257);
+        assert!(host_args(&format!("every 30m /bin/sh /s.sh {long}"), 0).is_err());
+        assert!(host_args(&format!("every 30m /bin/sh /s.sh {}", "y".repeat(256)), 0).is_ok());
+        assert!(host_args(&format!("every 30m /bin/sh /s.sh {}", ["a"; 17].join(" ")), 0).is_err());
+        assert!(host_args(&format!("every 30m /bin/sh /s.sh {}", ["a"; 16].join(" ")), 0).is_ok());
+    }
+
+    #[test]
+    fn host_job_round_trips_and_legacy_store_loads() {
+        let (rt, _, base) = crate::tools::tests::test_rt("host-store");
+        let store = Store::new(&rt.paths).unwrap();
+        let action = HostAction::new("/bin/sh".into(), "/opt/dir/check.sh".into(), vec!["a".into()], b"echo hi").unwrap();
+        assert_eq!(action.sha256.len(), 64);
+        let id = store.add_host(dest(), Schedule::Interval { interval: Interval::new(100, 60).unwrap() }, action.clone(), 99).unwrap();
+        let saved: serde_json::Value = serde_json::from_slice(&fs::read(&store.0).unwrap()).unwrap();
+        assert_eq!(saved["jobs"][0]["host"]["script"], "/opt/dir/check.sh");
+        assert!(saved["jobs"][0].get("prompt").is_none(), "an older release must not read a host job as research");
+        let (job, occurrence) = store.claim(100, 0, "bot", &["owner".into()]).unwrap().unwrap();
+        assert_eq!((job.host, job.prompt.as_str(), occurrence), (Some(action), "", 100));
+        let list = store.list(Some(&dest()), 100).unwrap();
+        assert!(list.contains("host: check.sh") && !list.contains("/opt/dir"), "{list}");
+        assert!(store.upcoming(&dest(), 100).unwrap().unwrap().contains("host: check.sh"));
+        assert!(store.history(id, Some(&dest()), 100).unwrap().contains("host: check.sh"));
+        assert!(store.cancel(id, Some(&dest())).is_ok());
+        // A research job's file is as it was, with no `host` key; a legacy file has none.
+        store.add_interval(dest(), Interval::new(100, 60).unwrap(), "news", 99).unwrap();
+        let saved: serde_json::Value = serde_json::from_slice(&fs::read(&store.0).unwrap()).unwrap();
+        assert!(saved["jobs"][0].get("host").is_none() && saved["jobs"][0]["prompt"] == "news");
+        fs::write(&store.0, serde_json::to_vec(&serde_json::json!({
+            "next_id": 1, "jobs": [{"id": 1, "destination": dest(), "prompt": "Find news", "daily": {"minute": 420, "offset": 480}, "created": 1, "last": null}]
+        })).unwrap()).unwrap();
+        let (job, _) = store.claim(DAY - 3600, 0, "bot", &["owner".into()]).unwrap().unwrap();
+        assert!(job.host.is_none() && job.prompt == "Find news");
+        fs::remove_dir_all(base).unwrap();
+    }
+
+    #[test]
+    fn host_jobs_count_toward_the_limit_and_are_checked() {
+        let (rt, _, base) = crate::tools::tests::test_rt("host-limit");
+        let store = Store::new(&rt.paths).unwrap();
+        let schedule = Schedule::Interval { interval: Interval::new(100, 60).unwrap() };
+        let action = HostAction::new("/bin/sh".into(), "/s.sh".into(), vec![], b"x").unwrap();
+        for _ in 0..MAX_JOBS - 1 { store.add_host(dest(), schedule, action.clone(), 1).unwrap(); }
+        store.add_interval(dest(), Interval::new(100, 60).unwrap(), "news", 1).unwrap();
+        assert!(store.add_host(dest(), schedule, action.clone(), 1).unwrap_err().contains("16 jobs"));
+        let relative = HostAction { script: "s.sh".into(), ..action.clone() };
+        assert!(HostAction::new("/bin/sh".into(), "s.sh".into(), vec![], b"x").is_err());
+        assert!(Store::new(&rt.paths).unwrap().add_host(dest(), schedule, relative, 1).is_err());
+        fs::remove_dir_all(base).unwrap();
+    }
+
+    #[test]
+    fn scripts_are_read_only_as_small_regular_files_without_links() {
+        let (_, _, base) = crate::tools::tests::test_rt("host-script");
+        let file = base.join("s.sh");
+        fs::write(&file, "echo hi").unwrap();
+        assert_eq!(read_script(file.to_str().unwrap()).unwrap(), b"echo hi");
+        std::os::unix::fs::symlink(&file, base.join("link.sh")).unwrap();
+        assert!(read_script(base.join("link.sh").to_str().unwrap()).is_err());
+        assert!(read_script(base.to_str().unwrap()).is_err());
+        assert!(read_script("s.sh").is_err());
+        fs::write(base.join("big.sh"), vec![b'#'; HOST_MAX_SCRIPT as usize + 1]).unwrap();
+        assert!(read_script(base.join("big.sh").to_str().unwrap()).unwrap_err().contains("256 KiB"));
+        fs::write(base.join("max.sh"), vec![b'#'; HOST_MAX_SCRIPT as usize]).unwrap();
+        assert!(read_script(base.join("max.sh").to_str().unwrap()).is_ok());
+        fs::remove_dir_all(base).unwrap();
+    }
+
+    #[test]
+    fn interrupted_interval_recovers_after_grace() {
+        for (name, status) in [("running", Status::Running), ("sending", Status::Sending)] {
+            let (rt, _, _) = crate::tools::tests::test_rt(&format!("stale-{name}"));
+            let store = Store::new(&rt.paths).unwrap();
+            let dest = Destination { account: "bot".into(), chat: "chat".into(), owner: "owner".into() };
+            let allow = [dest.owner.clone()];
+            let id = store.add_interval(dest.clone(), Interval::new(100, 1).unwrap(), "news", 99).unwrap();
+            assert!(store.claim(100, 0, &dest.account, &allow).unwrap().is_some());
+            store.status(id, 100, status, None).unwrap();
+            assert!(store.claim(100 + GRACE, 101, &dest.account, &allow).unwrap().is_none());
+            assert!(store.claim(101 + GRACE, 0, &dest.account, &allow).unwrap().is_none());
+            assert_eq!(store.claim(101 + GRACE, 101, &dest.account, &allow).unwrap().unwrap().1, 101 + GRACE);
+            assert!(store.history(id, Some(&dest), 101 + GRACE).unwrap().contains("interrupted"));
+            assert!(!store.status(id, 100, Status::Sent, None).unwrap());
+        }
+    }
+
+    #[test]
+    fn missed_intervals_preserve_active_last_and_status_updates() {
+        for (name, status) in [("running", Status::Running), ("sending", Status::Sending)] {
+            let (rt, _, _) = crate::tools::tests::test_rt(&format!("missed-active-{name}"));
+            let store = Store::new(&rt.paths).unwrap();
+            let dest = Destination { account: "bot".into(), chat: "chat".into(), owner: "owner".into() };
+            let allow = [dest.owner.clone()];
+            let id = store.add_interval(dest.clone(), Interval::new(100, 60).unwrap(), "news", 99).unwrap();
+            assert_eq!(store.claim(100, 0, &dest.account, &allow).unwrap().unwrap().1, 100);
+            assert!(store.status(id, 100, status, None).unwrap());
+            store.record_missed(280, 0, &dest.account, &allow).unwrap();
+            store.record_missed(280, 0, &dest.account, &allow).unwrap();
+            let state: serde_json::Value = serde_json::from_slice(&fs::read(&store.0).unwrap()).unwrap();
+            assert_eq!(state["jobs"][0]["last"]["occurrence"], 100);
+            assert_eq!(state["jobs"][0]["last"]["status"], if name == "running" { "Running" } else { "Sending" });
+            let history = state["jobs"][0]["history"].as_array().unwrap();
+            assert_eq!(history.len(), 1);
+            assert_eq!(history[0]["occurrence"], 220);
+            assert_eq!(history[0]["status"], "Skipped");
+            assert!(store.status(id, 100, Status::Sent, None).unwrap());
+        }
+    }
+
+    #[test]
+    fn interval_store_claim_and_missed() {
+        let (rt, _, _) = crate::tools::tests::test_rt("interval-store");
+        let store = Store::new(&rt.paths).unwrap();
+        let dest = Destination { account: "bot".into(), chat: "chat".into(), owner: "owner".into() };
+        let allow = [dest.owner.clone()];
+        store.add_interval(dest.clone(), Interval::new(100, 60).unwrap(), "news", 99).unwrap();
+        store.record_missed(99, 0, &dest.account, &allow).unwrap();
+        assert!(store.claim(99, 0, &dest.account, &allow).unwrap().is_none());
+        assert_eq!(store.claim(100, 0, &dest.account, &allow).unwrap().unwrap().1, 100);
+        assert!(store.claim(100, 0, &dest.account, &allow).unwrap().is_none());
+        store.status(1, 100, Status::Sent, None).unwrap();
+        store.record_missed(225, 221, &dest.account, &allow).unwrap();
+        assert!(store.claim(225, 221, &dest.account, &allow).unwrap().is_none());
+        assert!(store.history(1, Some(&dest), 225).unwrap().contains("skipped"));
+        assert!(store.list(Some(&dest), 225).unwrap().contains("every 60 seconds"));
+        let saved: serde_json::Value = serde_json::from_slice(&fs::read(&store.0).unwrap()).unwrap();
+        assert_eq!(saved["jobs"][0]["interval"]["seconds"], 60);
+    }
+
+    #[test]
+    fn interval_creation_active_and_coalesced_missed() {
+        let (rt, _, _) = crate::tools::tests::test_rt("interval-active");
+        let store = Store::new(&rt.paths).unwrap();
+        let dest = Destination { account: "bot".into(), chat: "chat".into(), owner: "owner".into() };
+        let allow = [dest.owner.clone()];
+        let id = store.add_interval(dest.clone(), Interval::new(100, 60).unwrap(), "news", 100).unwrap();
+        assert!(store.claim(100, 0, &dest.account, &allow).unwrap().is_none());
+        assert_eq!(store.claim(160, 0, &dest.account, &allow).unwrap().unwrap().1, 160);
+        assert!(store.claim(220, 0, &dest.account, &allow).unwrap().is_none());
+        assert!(store.status(id, 160, Status::Sending, None).unwrap());
+        assert!(store.claim(280, 0, &dest.account, &allow).unwrap().is_none());
+        assert!(store.status(id, 160, Status::Sent, None).unwrap());
+        store.record_missed(400, 401, &dest.account, &allow).unwrap();
+        let state: serde_json::Value = serde_json::from_slice(&fs::read(&store.0).unwrap()).unwrap();
+        let history = state["jobs"][0]["history"].as_array().unwrap();
+        assert_eq!(history.len(), 1);
+        assert_eq!(history[0]["occurrence"], 400);
+        assert!(store.claim(400, 401, &dest.account, &allow).unwrap().is_none());
+        assert_eq!(store.claim(460, 401, &dest.account, &allow).unwrap().unwrap().1, 460);
+    }
 
     #[test]
     fn fixed_offsets_roll_across_utc_days() {
@@ -458,7 +885,10 @@ mod tests {
         let restarted = Store::new(&rt.paths).unwrap();
         assert!(restarted.claim(due + 10, 1, &dest.account, &allow).unwrap().is_none());
         assert!(restarted.list(Some(&dest), due + GRACE + 1).unwrap().contains("interrupted"));
+        assert!(restarted.claim(due + DAY, 1, &dest.account, &allow).unwrap().is_none());
         assert_eq!(restarted.claim(due + DAY, due + 10, &dest.account, &allow).unwrap().unwrap().1, due + DAY);
+        assert!(!restarted.status(id, due, Status::Failed, None).unwrap());
+        assert!(restarted.history(id, Some(&dest), due + DAY).unwrap().contains("interrupted"));
         let different_room = Destination { chat: "!elsewhere:x".into(), ..dest.clone() };
         assert!(!restarted.list(Some(&different_room), due).unwrap().contains("Find news"));
         assert!(restarted.cancel(id, Some(&different_room)).is_err());
@@ -466,5 +896,32 @@ mod tests {
         assert!(!restarted.active(id).unwrap());
         assert!(!restarted.status(id, due + DAY, Status::Sent, None).unwrap());
         let _ = fs::remove_dir_all(base);
+    }
+}
+
+#[cfg(test)]
+mod interval_tests {
+    use super::Interval;
+
+    #[test]
+    fn anchored_boundaries_and_extremes() {
+        let i = Interval::new(100, 10).unwrap();
+        assert_eq!(i.latest(99), None);
+        assert_eq!(i.next(99), Some(100));
+        assert_eq!(i.latest(100), Some(100));
+        assert_eq!(i.next(100), Some(110));
+        assert_eq!(i.latest(119), Some(110));
+        assert_eq!(i.next(119), Some(120));
+        let extreme = Interval::new(i64::MIN, 3).unwrap();
+        assert_eq!(extreme.latest(i64::MAX), Some(i64::MAX));
+        assert_eq!(extreme.next(i64::MAX), None);
+    }
+
+    #[test]
+    fn validates_and_round_trips() {
+        assert!(Interval::new(0, 0).is_err());
+        assert!(serde_json::from_str::<Interval>(r#"{"anchor":0,"seconds":-1}"#).is_err());
+        let i = Interval::new(-5, 60).unwrap();
+        assert_eq!(serde_json::from_str::<Interval>(&serde_json::to_string(&i).unwrap()).unwrap(), i);
     }
 }
