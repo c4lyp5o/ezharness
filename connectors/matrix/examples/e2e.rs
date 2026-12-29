@@ -310,7 +310,8 @@ async fn run(t: &mut Tester, tx: mpsc::UnboundedSender<Seen>) -> Result<()> {
     std::fs::create_dir_all(&project)?;
     std::fs::write(project.join("AGENTS.md"), "Check: `sh check.sh`\n")?;
     std::fs::write(project.join("check.sh"), "grep -q ZEBRA note.txt || { echo 'note.txt must also have the word ZEBRA'; exit 1; }\n")?;
-    send(&room, "Use write_file to create checked/note.txt with the single word hello. Don't open or run anything else. Then tell me it's done.").await?;
+    // The check wants more than was asked, but nothing that contradicts it: else asking is right.
+    send(&room, "Use write_file to create checked/note.txt with a short greeting of your own. Don't open or run anything else. Then tell me it's done.").await?;
     let answer = t.expect("the answer with the check's result", 180, |m| !m.notice && !m.edit && m.body.contains("`sh check.sh` in `checked`")).await?;
     if answer.body.starts_with('✅') || !answer.body.contains("passed (") || !std::fs::read_to_string(project.join("note.txt"))?.contains("ZEBRA") {
         bail!("the check's result isn't what it should be: {}", one_line(&answer.body));
