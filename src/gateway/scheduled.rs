@@ -1,6 +1,6 @@
 //! Run one scheduled research turn when the gateway has no chat work.
 use super::{Gateway, Input, log, render};
-use crate::jobs::{self, Destination, HostAction, Job, Reason, Status, Store};
+use crate::jobs::{self, Destination, HostAction, Job, Reason, Status, Store, Whose};
 use crate::llm::{self, Ev};
 use crate::rt::Controls;
 use crate::reminders;
@@ -174,18 +174,23 @@ impl Gateway {
             return;
         }
         let dest = Destination { account: self.scheduler.account.clone(), chat: chat.into(), owner: owner.into() };
-        if let Some(("run", id)) = args.split_once(char::is_whitespace) {
-            let text = self.run_now(&dest, id).unwrap_or_else(|e| format!("❌ **Not started.** {e}"));
+        let done = match args.split_once(char::is_whitespace) {
+            Some(("run", id)) => Some(self.run_now(&dest, id).unwrap_or_else(|e| format!("❌ **Not started.** {e}"))),
+            Some(("move", id)) => Some(self.move_here(&dest, id).unwrap_or_else(|e| format!("❌ **Not moved.** {e}"))),
+            _ => None,
+        };
+        if let Some(text) = done {
             self.send_private(&dest, &text);
             return;
         }
+        let whose = self.whose(&dest);
         let action = || -> Result<String, String> {
             let store = Store::new(&self.rt.paths)?;
             let now = jobs::now();
             if args.is_empty() || args == "list" {
-                let reminders = reminders::list(&self.rt.paths, Some(&dest))?;
+                let reminders = reminders::list(&self.rt.paths, whose)?;
                 let reminders = if reminders.is_empty() { String::new() } else { format!("🔔 **Reminders**\n\n{}\n\n", reminders.iter().map(|r| render::escape(r)).collect::<Vec<_>>().join("\n\n")) };
-                return store.list(Some(&dest), now).map(|s| format!("{reminders}🔬 **Jobs**\n\n{s}\n\n`!jobs add 07:00 +08:00 research prompt` · `!jobs run ID` · `!jobs history ID` · `!jobs cancel ID`"));
+                return store.list(whose, now).map(|s| format!("{reminders}🔬 **Jobs**\n\n{s}\n\n`!jobs add 07:00 +08:00 research prompt` · `!jobs run ID` · `!jobs history ID` · `!jobs pause ID` · `!jobs move ID` (reply in this room) · `!jobs cancel ID`"));
             }
             let (verb, arg) = args.split_once(char::is_whitespace).unwrap_or((args, ""));
             match verb {
@@ -228,12 +233,13 @@ impl Gateway {
                     };
                     add().map_err(|e| format!("❌ **Not scheduled.** {}\n\nFor example: `!jobs host every 30m /usr/bin/python3 /home/me/check.py`", render::escape(&e)))
                 }
-                "history" => store.history(jobs::job_id(arg)?, Some(&dest), now),
-                "cancel" => match reminders::id(arg) {
-                    Some(id) => reminders::cancel(&self.rt.paths, id, Some(&dest)),
-                    None => store.cancel(jobs::job_id(arg)?, Some(&dest)),
+                "history" => store.history(jobs::job_id(arg)?, whose, now),
+                "pause" | "resume" => store.pause(jobs::job_id(arg)?, whose, verb == "pause", now),
+                "cancel" | "delete" | "remove" => match reminders::id(arg) {
+                    Some(id) => reminders::cancel(&self.rt.paths, id, whose),
+                    None => store.cancel(jobs::job_id(arg)?, whose),
                 },
-                _ => Err("Use `!jobs add HH:MM +HH:MM research prompt`, `!jobs host every 30m INTERPRETER SCRIPT`, `!jobs run ID`, `!jobs history ID` or `!jobs cancel ID`.".into()),
+                _ => Err("Use `!jobs add HH:MM +HH:MM research prompt`, `!jobs host every 30m INTERPRETER SCRIPT`, `!jobs run ID`, `!jobs history ID`, `!jobs pause ID`, `!jobs resume ID`, `!jobs move ID` or `!jobs cancel ID`.".into()),
             }
         };
         let text = action().unwrap_or_else(|e| e);
@@ -241,16 +247,39 @@ impl Gateway {
         self.send_private(&dest, &text);
     }
 
-    /// Run a job of this chat now, whatever its schedule.
+    /// What this chat may manage: in one that's verified as the owner's, also
+    /// what they have in their other chats.
+    fn whose<'a>(&self, dest: &'a Destination) -> Whose<'a> {
+        if self.out.private.get(&dest.chat) == Some(&dest.owner) { Whose::Owner(dest) } else { Whose::Here(dest) }
+    }
+
+    /// Have a job or a reminder, or all of them, reply in this chat from now on.
+    fn move_here(&mut self, dest: &Destination, what: &str) -> Result<String, String> {
+        if !matches!(self.whose(dest), Whose::Owner(_)) {
+            return Err("Send this in your verified encrypted direct chat with the bot, linked as its owner.".into());
+        }
+        let (all, paths) = (what.trim() == "all", &self.rt.paths);
+        let reminder = reminders::id(what);
+        let jobs = if reminder.is_some() { vec![] } else { Store::new(paths)?.move_to(if all { None } else { Some(jobs::job_id(what)?) }, dest)? };
+        let reminders = if all || reminder.is_some() { reminders::move_to(paths, reminder, dest)? } else { vec![] };
+        if let Some(r) = self.scheduler.running.as_mut().filter(|r| jobs.contains(&r.id)) {
+            r.destination = dest.clone();
+        }
+        let moved: Vec<_> = jobs.iter().map(|id| format!("#{id}")).chain(reminders.iter().map(|id| format!("r{id}"))).collect();
+        Ok(if moved.is_empty() { "Nothing to move: that's already in this room.".into() } else { format!("✅ **Moved here:** {}. The schedule stays the same.", moved.join(", ")) })
+    }
+
+    /// Run a job now, whatever its schedule. It replies where it always does.
     fn run_now(&mut self, dest: &Destination, id: &str) -> Result<String, String> {
         let id = jobs::job_id(id.trim())?;
         if self.scheduler.running.is_some() || self.scheduler.delivery.is_some() {
             return Err("Another job is running. Try again when it's done.".into());
         }
-        let (job, occurrence) = Store::new(&self.rt.paths)?.claim_now(id, dest, jobs::now())?;
+        let (job, occurrence) = Store::new(&self.rt.paths)?.claim_now(id, self.whose(dest), jobs::now())?;
+        let place = if job.destination.chat == dest.chat { "" } else { " in the room it replies in" };
         self.start_job(job, occurrence);
         self.scheduler.asked = true;
-        Ok(format!("▶️ **Running job #{id} now.** You'll get a message when it's done. Its schedule stays the same."))
+        Ok(format!("▶️ **Running job #{id} now.** You'll get a message{place} when it's done. Its schedule stays the same."))
     }
 
     fn send_private(&mut self, dest: &Destination, text: &str) -> u64 {
@@ -992,6 +1021,43 @@ mod tests {
     }
 
     #[test]
+    fn jobs_move_only_to_the_verified_owners_chat() {
+        let (rt, _, base) = crate::tools::tests::test_rt("jobs-move-chat");
+        let (mut gw, _rx) = super::super::tests::gateway(rt, &base.join("connector"));
+        gw.scheduler.account = "bot".into();
+        let me = "@alice:x";
+        let old = Destination { account: "bot".into(), chat: "!room:x".into(), owner: me.into() };
+        let new = Destination { chat: "!alerts:x".into(), ..old.clone() };
+        let paths = gw.rt.paths.clone();
+        let store = Store::new(&paths).unwrap();
+        let now = jobs::now();
+        store.add(old.clone(), jobs::Daily::parse("07:00", "+08:00").unwrap(), "news", now).unwrap();
+        reminders::add(&paths, old.clone(), "Go to the bank", now + 3_600, None, now).unwrap();
+        // Private, but not verified as the owner's: it only has its own.
+        for line in ["move 1", "move r1", "move all", "cancel 1", "delete r1", "pause 1"] {
+            gw.job_command(&new.chat, me, true, line);
+        }
+        assert!(store.list(&old, now).unwrap().contains("Next scheduled: 20") && reminders::list(&paths, &old).unwrap().len() == 1);
+
+        gw.out.private.insert(new.chat.clone(), me.into());
+        // One that's running replies in the new chat too.
+        let ctl = Controls::new(crate::config::Mode::Auto);
+        gw.scheduler.running = Some(Running { id: 1, occurrence: now, destination: old.clone(), ctl, deadline: Instant::now() + RUN_LIMIT, #[cfg(target_os = "linux")] host: None });
+        gw.job_command(&new.chat, me, true, "move 1");
+        assert_eq!(gw.scheduler.running.take().unwrap().destination, new);
+        assert!(store.list(&new, now).unwrap().contains("news"));
+        assert_eq!(reminders::list(&paths, &old).unwrap().len(), 1, "only the job was asked for");
+        gw.job_command(&new.chat, me, true, "move all");
+        assert_eq!(reminders::list(&paths, &new).unwrap().len(), 1);
+        gw.job_command(&new.chat, me, true, "pause 1");
+        assert!(store.list(&new, now).unwrap().contains("paused"));
+        gw.job_command(&new.chat, me, true, "delete 1");
+        gw.job_command(&new.chat, me, true, "delete r1");
+        assert!(store.list(None, now).unwrap().contains("No scheduled jobs") && reminders::list(&paths, None).unwrap().is_empty());
+        std::fs::remove_dir_all(base).unwrap();
+    }
+
+    #[test]
     #[cfg(target_os = "linux")]
     fn the_user_runs_a_job_now_and_hears_that_it_went_well() {
         let (mut gw, rx, store, dest, base) = with_host_job("host-now", "exit 0");
@@ -1013,7 +1079,7 @@ mod tests {
         // Its schedule goes on, and then it's silent again.
         let (job, occurrence) = store.claim(now + 120, 0, "bot", &gw.allow).unwrap().unwrap();
         assert_eq!((occurrence - 100) % 60, 0);
-        assert!(store.claim_now(1, &dest, now + 121).err().unwrap().contains("may still be running"));
+        assert!(store.claim_now(1, Whose::Here(&dest), now + 121).err().unwrap().contains("may still be running"));
         gw.start_job(job, occurrence);
         gw.finish_host_job(HostResult { report: None, failed: false, stopped: false });
         assert!(gw.scheduler.delivery.is_none());

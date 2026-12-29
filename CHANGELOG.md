@@ -16,7 +16,11 @@ Your own scripts can run on a schedule, and backups are smaller. If you use the 
   `!jobs host every 30m /usr/bin/python3 /home/you/check.py` in your encrypted chat. You hear about it when it prints
   something or fails. It runs outside the sandbox, and only you can add or cancel one. Linux only.
   [How it works](docs/messaging-runbook.md#host-jobs)
-- `!jobs run 1` runs a scheduled job now, so you can see that it works.
+- `!jobs run 1` runs a scheduled job now, so you can see that it works. `!jobs pause 1` and `!jobs resume 1` stop it
+  for a while.
+- **Jobs and reminders in a room of their own.** Send `!jobs move 1` in the encrypted room where you want the replies,
+  or `!jobs move all`. From any room that's yours, you see and manage all your jobs.
+  [How to](docs/messaging-runbook.md#get-replies-in-another-room)
 
 ### Changed
 

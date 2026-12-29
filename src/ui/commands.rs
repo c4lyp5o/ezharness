@@ -122,7 +122,7 @@ impl App {
                     store.list(None, jobs::now()).map(|s| format!("{reminders}{s}\n\n`/jobs history ID` · `/jobs cancel ID` · Create jobs with `!jobs add` in your Matrix chat."))
                 }
                 "history" => store.history(jobs::job_id(rest)?, None, jobs::now()),
-                "cancel" => match reminders::id(rest) {
+                "cancel" | "delete" | "remove" => match reminders::id(rest) {
                     Some(id) => reminders::cancel(&self.conv.rt.paths, id, None),
                     None => store.cancel(jobs::job_id(rest)?, None),
                 },

@@ -606,7 +606,7 @@ pub const COMMANDS: &[(&str, &str)] = &[
     ("model", "show or switch the model"),
     ("effort", "show or switch how hard the model thinks: minimal, low, medium, high, xhigh, max or off"),
     ("todo", "my task list, and how far I am"),
-    ("jobs", "your reminders, daily research and host jobs: list, add, run now or cancel"),
+    ("jobs", "your reminders, daily research and host jobs: list, add, run now, pause, move to this room or cancel"),
     ("voice", "read answers aloud: `!voice on`, `off`, or `auto` (only those to voice notes)"),
     ("diff", "uncommitted changes in the workspace"),
     ("undo", "revert the file edits of my last turn"),

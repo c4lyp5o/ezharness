@@ -1,6 +1,6 @@
 //! Reminders that the owner asks for in their private chat. The gateway sends
 //! them when they're due. Unlike a scheduled digest, one that is late still goes out.
-use crate::jobs::{self, Destination};
+use crate::jobs::{self, Destination, Whose};
 use crate::paths::Paths;
 use crate::session::{self, local};
 use serde::{Deserialize, Serialize};
@@ -198,12 +198,12 @@ pub fn add(p: &Paths, destination: Destination, text: &str, mut due: i64, every:
     Ok(format!("Set: reminder r{}, {} (in {left}){every}.", new.id, when(due)))
 }
 
-/// Those of a chat, or all of them.
-pub fn list(p: &Paths, to: Option<&Destination>) -> Result<Vec<String>, String> {
+pub fn list<'a>(p: &Paths, whose: impl Into<Whose<'a>>) -> Result<Vec<String>, String> {
+    let whose = whose.into();
     jobs::update(&file(p)?, |all: &mut Reminders| {
-        let mut mine: Vec<_> = all.reminders.iter().filter(|r| to.is_none_or(|d| r.destination == *d)).collect();
+        let mut mine: Vec<_> = all.reminders.iter().filter(|r| whose.has(&r.destination)).collect();
         mine.sort_by_key(|r| r.due);
-        Ok((mine.into_iter().map(Reminder::line).collect(), false))
+        Ok((mine.into_iter().map(|r| r.line() + if whose.elsewhere(&r.destination) { " (in another room)" } else { "" }).collect(), false))
     })
 }
 
@@ -212,9 +212,24 @@ pub fn id(arg: &str) -> Option<u64> {
     arg.trim().trim_start_matches('#').strip_prefix(['r', 'R'])?.parse().ok()
 }
 
-pub fn cancel(p: &Paths, id: u64, to: Option<&Destination>) -> Result<String, String> {
+/// Have one of this owner's reminders, or all of them, come in this chat.
+/// Returns the numbers of those that didn't yet.
+pub fn move_to(p: &Paths, id: Option<u64>, to: &Destination) -> Result<Vec<u64>, String> {
     jobs::update(&file(p)?, |all: &mut Reminders| {
-        let found = all.reminders.iter().position(|r| r.id == id && to.is_none_or(|d| r.destination == *d));
+        let mut mine = all.reminders.iter_mut().filter(|r| id.is_none_or(|id| r.id == id) && Whose::Owner(to).has(&r.destination)).peekable();
+        if let (Some(id), None) = (id, mine.peek()) {
+            return Err(format!("there's no reminder r{id} here"));
+        }
+        let moved: Vec<_> = mine.filter(|r| r.destination != *to).map(|r| { r.destination = to.clone(); r.id }).collect();
+        let changed = !moved.is_empty();
+        Ok((moved, changed))
+    })
+}
+
+pub fn cancel<'a>(p: &Paths, id: u64, whose: impl Into<Whose<'a>>) -> Result<String, String> {
+    let whose = whose.into();
+    jobs::update(&file(p)?, |all: &mut Reminders| {
+        let found = all.reminders.iter().position(|r| r.id == id && whose.has(&r.destination));
         let gone = all.reminders.remove(found.ok_or_else(|| format!("there's no reminder r{id} here"))?);
         Ok((format!("Cancelled reminder r{id}: {}", gone.text), true))
     })

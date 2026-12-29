@@ -168,6 +168,44 @@ pub struct Destination {
     pub owner: String,
 }
 
+/// Whose jobs and reminders someone may see and change.
+#[derive(Clone, Copy)]
+pub enum Whose<'a> {
+    /// All of them: the terminal, on the owner's own computer.
+    All,
+    /// Those that reply in this chat.
+    Here(&'a Destination),
+    /// Also this owner's in other chats. Only for a chat that's verified as the owner's.
+    Owner(&'a Destination),
+}
+
+impl Whose<'_> {
+    pub fn has(self, d: &Destination) -> bool {
+        match self {
+            Self::All => true,
+            Self::Here(to) => d == to,
+            Self::Owner(to) => (&d.account, &d.owner) == (&to.account, &to.owner),
+        }
+    }
+
+    /// Does it reply in another chat than the one that this is for?
+    pub fn elsewhere(self, d: &Destination) -> bool {
+        matches!(self, Self::Owner(to) if d.chat != to.chat)
+    }
+}
+
+impl<'a> From<&'a Destination> for Whose<'a> {
+    fn from(to: &'a Destination) -> Self {
+        Self::Here(to)
+    }
+}
+
+impl<'a> From<Option<&'a Destination>> for Whose<'a> {
+    fn from(to: Option<&'a Destination>) -> Self {
+        to.map_or(Self::All, Self::Here)
+    }
+}
+
 #[derive(Clone, Copy, Deserialize, Eq, PartialEq, Serialize)]
 pub enum Status { Running, Sending, Sent, Failed, Stopped, Skipped }
 
@@ -420,7 +458,10 @@ pub struct Job {
     pub prompt: String,
     #[serde(flatten)]
     schedule: Schedule,
+    /// When it was made or last resumed: only later occurrences count.
     created: i64,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    paused: bool,
     last: Option<Run>,
     #[serde(default)]
     history: Vec<Run>,
@@ -571,21 +612,23 @@ impl Store {
                 return Err(format!("This workspace already has {MAX_JOBS} jobs. Cancel one first."));
             }
             state.next_id = state.next_id.checked_add(1).ok_or("Job IDs exhausted.")?;
-            state.jobs.push(Job { id: state.next_id, destination, prompt: prompt.into(), schedule, created: now, last: None, history: vec![], host });
+            state.jobs.push(Job { id: state.next_id, destination, prompt: prompt.into(), schedule, created: now, paused: false, last: None, history: vec![], host });
             Ok((state.next_id, true))
         })
     }
 
-    pub fn list(&self, destination: Option<&Destination>, now: i64) -> Result<String, String> {
+    pub fn list<'a>(&self, whose: impl Into<Whose<'a>>, now: i64) -> Result<String, String> {
+        let whose = whose.into();
         self.with(|state| {
-            let lines = state.jobs.iter().filter(|j| destination.is_none_or(|d| j.destination == *d)).map(|j| {
+            let lines = state.jobs.iter().filter(|j| whose.has(&j.destination)).map(|j| {
                 let prompt = j.about(100);
                 let runs = j.runs();
                 let latest = runs.first();
                 let status = latest.map_or("scheduled", |r| r.status.label(now - r.occurrence));
-                let next = j.schedule.next_label(now);
+                let next = if j.paused { "none, it's paused".into() } else { j.schedule.next_label(now) };
                 let last = latest.map_or_else(String::new, |run| format!("\nLast run: {}", j.run_label(run, now)));
-                format!("#{} · {} · {status} · {}\nNext scheduled: {next}{last}", j.id, j.schedule.label(), crate::gateway::escape_text(&prompt))
+                let place = if whose.elsewhere(&j.destination) { "\nReplies in another room" } else { "" };
+                format!("#{} · {} · {status} · {}\nNext scheduled: {next}{last}{place}", j.id, j.schedule.label(), crate::gateway::escape_text(&prompt))
             }).collect::<Vec<_>>();
             Ok((if lines.is_empty() { "No scheduled jobs.".into() } else { lines.join("\n\n") }, false))
         })
@@ -594,7 +637,7 @@ impl Store {
     /// The job of a chat that runs next: its number, what it's about, and when.
     pub fn upcoming(&self, destination: &Destination, now: i64) -> Result<Option<String>, String> {
         self.with(|state| {
-            let next = state.jobs.iter().filter(|j| j.destination == *destination).filter_map(|j| j.schedule.next_at(now).map(|at| (at, j))).min_by_key(|(at, _)| *at).map(|(_, j)| j).map(|j| {
+            let next = state.jobs.iter().filter(|j| j.destination == *destination && !j.paused).filter_map(|j| j.schedule.next_at(now).map(|at| (at, j))).min_by_key(|(at, _)| *at).map(|(_, j)| j).map(|j| {
                 let about = j.about(40);
                 format!("#{} {} · {}", j.id, crate::gateway::escape_text(&about), j.schedule.next_label(now))
             });
@@ -602,9 +645,10 @@ impl Store {
         })
     }
 
-    pub fn history(&self, id: u64, destination: Option<&Destination>, now: i64) -> Result<String, String> {
+    pub fn history<'a>(&self, id: u64, whose: impl Into<Whose<'a>>, now: i64) -> Result<String, String> {
+        let whose = whose.into();
         self.with(|state| {
-            let job = state.jobs.iter().find(|j| j.id == id && destination.is_none_or(|d| j.destination == *d))
+            let job = state.jobs.iter().find(|j| j.id == id && whose.has(&j.destination))
                 .ok_or_else(|| format!("No scheduled job #{id} here."))?;
             let runs = job.runs().into_iter().map(|run| job.run_label(run, now)).collect::<Vec<_>>();
             let history = if runs.is_empty() { "No runs recorded.".into() } else { runs.join("\n\n") };
@@ -617,7 +661,7 @@ impl Store {
     pub fn record_missed(&self, now: i64, online_since: i64, account: &str, allow: &[String]) -> Result<(), String> {
         self.with(|state| {
             let mut changed = false;
-            for j in state.jobs.iter_mut().filter(|j| j.destination.account == account && allow.contains(&j.destination.owner)) {
+            for j in state.jobs.iter_mut().filter(|j| !j.paused && j.destination.account == account && allow.contains(&j.destination.owner)) {
                 let Some(latest) = j.schedule.latest(now) else { continue };
                 let expired = now.saturating_sub(latest) >= LATE;
                 let occurrence = if expired || latest < online_since { Some(latest) } else { j.schedule.previous(latest) };
@@ -634,14 +678,46 @@ impl Store {
         })
     }
 
-    pub fn cancel(&self, id: u64, destination: Option<&Destination>) -> Result<String, String> {
+    pub fn cancel<'a>(&self, id: u64, whose: impl Into<Whose<'a>>) -> Result<String, String> {
+        let whose = whose.into();
         self.with(|state| {
             let before = state.jobs.len();
-            state.jobs.retain(|j| j.id != id || destination.is_some_and(|d| j.destination != *d));
+            state.jobs.retain(|j| j.id != id || !whose.has(&j.destination));
             if state.jobs.len() == before {
                 return Err(format!("No scheduled job #{id} here."));
             }
             Ok((format!("Cancelled job #{id}."), true))
+        })
+    }
+
+    /// Leave out a job's scheduled runs, or go on with them. Runs that it missed
+    /// while it was paused aren't made up for.
+    pub fn pause(&self, id: u64, whose: Whose, paused: bool, now: i64) -> Result<String, String> {
+        self.with(|state| {
+            let j = state.jobs.iter_mut().find(|j| j.id == id && whose.has(&j.destination)).ok_or_else(|| format!("No scheduled job #{id} here."))?;
+            if j.paused == paused {
+                return Ok((format!("Job #{id} {}.", if paused { "is already paused" } else { "isn't paused" }), false));
+            }
+            j.paused = paused;
+            if !paused {
+                j.created = j.created.max(now);
+            }
+            Ok((if paused { format!("⏸️ Paused job #{id}. `!jobs resume {id}` goes on with it.") } else { format!("▶️ Job #{id} goes on. Next run: {}", j.schedule.next_label(now)) }, true))
+        })
+    }
+
+    /// Have one of this owner's jobs, or all of them, reply in this chat. Returns
+    /// the numbers of those that didn't yet.
+    pub fn move_to(&self, id: Option<u64>, to: &Destination) -> Result<Vec<u64>, String> {
+        self.with(|state| {
+            let mine = |j: &&mut Job| id.is_none_or(|id| j.id == id) && Whose::Owner(to).has(&j.destination);
+            let mut jobs = state.jobs.iter_mut().filter(mine).peekable();
+            if let (Some(id), None) = (id, jobs.peek()) {
+                return Err(format!("No scheduled job #{id} here."));
+            }
+            let moved: Vec<_> = jobs.filter(|j| j.destination != *to).map(|j| { j.destination = to.clone(); j.id }).collect();
+            let changed = !moved.is_empty();
+            Ok((moved, changed))
         })
     }
 
@@ -658,7 +734,7 @@ impl Store {
         self.with(|state| {
             let next = state.jobs.iter_mut().filter_map(|j| {
                 let occurrence = j.schedule.latest(now)?;
-                (occurrence >= online_since && now.saturating_sub(occurrence) < LATE && j.pending(occurrence)
+                (!j.paused && occurrence >= online_since && now.saturating_sub(occurrence) < LATE && j.pending(occurrence)
                     // Runs claimed in this session can still be active even after GRACE.
                     // Only recover an interrupted run from before this connector came online.
                     && !j.last.as_ref().is_some_and(|r| matches!(r.status, Status::Running | Status::Sending)
@@ -683,9 +759,9 @@ impl Store {
     /// Take a job to run now, as the user asked. Its schedule stays as it is. Only
     /// for when no job is running here: what the store says is running is then
     /// from another time, and left alone until it's surely over.
-    pub fn claim_now(&self, id: u64, destination: &Destination, now: i64) -> Result<(Job, i64), String> {
+    pub fn claim_now(&self, id: u64, whose: Whose, now: i64) -> Result<(Job, i64), String> {
         self.with(|state| {
-            let j = state.jobs.iter_mut().find(|j| j.id == id && j.destination == *destination).ok_or_else(|| format!("No scheduled job #{id} here."))?;
+            let j = state.jobs.iter_mut().find(|j| j.id == id && whose.has(&j.destination)).ok_or_else(|| format!("No scheduled job #{id} here."))?;
             if j.last.as_ref().is_some_and(|r| matches!(r.status, Status::Running | Status::Sending) && now.saturating_sub(r.occurrence) <= GRACE) {
                 return Err(format!("Job #{id} may still be running. Try again in a few minutes."));
             }
@@ -733,6 +809,56 @@ mod tests {
     use super::*;
 
     fn dest() -> Destination { Destination { account: "bot".into(), chat: "chat".into(), owner: "owner".into() } }
+
+    #[test]
+    fn a_paused_job_waits_and_makes_up_for_nothing() {
+        let (rt, _, base) = crate::tools::tests::test_rt("jobs-paused");
+        let store = Store::new(&rt.paths).unwrap();
+        let (to, allow) = (dest(), ["owner".to_string()]);
+        store.add_interval(to.clone(), Interval::new(100, 60).unwrap(), "news", 99).unwrap();
+        store.pause(1, Whose::Here(&to), true, 101).unwrap();
+        assert!(store.claim(161, 0, "bot", &allow).unwrap().is_none(), "paused");
+        store.record_missed(5_000, 4_000, "bot", &allow).unwrap();
+        assert!(store.history(1, &to, 5_000).unwrap().contains("No runs recorded"), "not missed either");
+        assert!(store.upcoming(&to, 161).unwrap().is_none() && store.list(None, 161).unwrap().contains("it's paused"));
+        assert!(store.pause(1, Whose::Here(&to), true, 161).unwrap().contains("already"));
+        // The user can still run it, and it stays paused.
+        let (_, at) = store.claim_now(1, Whose::Here(&to), 165).unwrap();
+        store.status(1, at, Status::Sent, None).unwrap();
+        assert!(store.claim(221, 0, "bot", &allow).unwrap().is_none());
+        // The one of 220 was during the pause, the next is 280.
+        store.pause(1, Whose::Here(&to), false, 230).unwrap();
+        assert!(store.claim(231, 0, "bot", &allow).unwrap().is_none());
+        assert_eq!(store.claim(281, 0, "bot", &allow).unwrap().unwrap().1, 280);
+        fs::remove_dir_all(base).unwrap();
+    }
+
+    #[test]
+    fn an_owner_manages_and_moves_their_jobs_from_another_chat() {
+        let (rt, _, base) = crate::tools::tests::test_rt("jobs-move");
+        let store = Store::new(&rt.paths).unwrap();
+        let old = dest();
+        let new = Destination { chat: "alerts".into(), ..old.clone() };
+        let stranger = Destination { owner: "mallory".into(), ..new.clone() };
+        for _ in 0..2 { store.add_interval(old.clone(), Interval::new(100, 60).unwrap(), "news", 99).unwrap(); }
+        for whose in [Whose::Here(&new), Whose::Owner(&stranger), Whose::Owner(&Destination { account: "bot2".into(), ..old.clone() })] {
+            assert!(store.list(whose, 99).unwrap().contains("No scheduled jobs"));
+            assert!(store.history(1, whose, 99).is_err() && store.cancel(1, whose).is_err());
+            assert!(store.pause(1, whose, true, 99).is_err() && store.claim_now(1, whose, 99).is_err());
+        }
+        assert!(store.move_to(Some(1), &stranger).is_err() && store.move_to(None, &stranger).unwrap().is_empty());
+        assert_eq!(store.list(Whose::Owner(&new), 99).unwrap().matches("Replies in another room").count(), 2);
+        assert_eq!(store.move_to(Some(1), &new).unwrap(), [1]);
+        assert_eq!(store.move_to(None, &new).unwrap(), [2], "only the one that wasn't there yet");
+        assert!(store.move_to(Some(3), &new).is_err());
+        assert!(store.list(&old, 99).unwrap().contains("No scheduled jobs"));
+        assert!(!store.list(Whose::Owner(&new), 99).unwrap().contains("another room"));
+        // The schedule is as it was, and it replies in the new chat.
+        let (job, at) = store.claim(161, 0, "bot", &["owner".to_string()]).unwrap().unwrap();
+        assert_eq!((job.destination, at), (new.clone(), 160));
+        store.cancel(2, Whose::Owner(&old)).unwrap();
+        fs::remove_dir_all(base).unwrap();
+    }
 
     #[test]
     fn host_commands_parse_and_reject() {

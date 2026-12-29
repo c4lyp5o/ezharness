@@ -184,6 +184,7 @@ message that starts with ‚è∞.
 - **If the bot was off,** the reminder comes when it's back, and says that it's late. One that can't
   be delivered for a week is dropped.
 - **See or cancel them yourself:** `!reminders`, and `!jobs cancel r1`. In the terminal, `/jobs`.
+- **Get one in another room:** [move it](#get-replies-in-another-room), like `!jobs move r1`.
 - **Where it goes:** to the chat you asked in, after the connector checks that only you and the bot
   are there.
 
@@ -198,9 +199,11 @@ is at the next scheduled time. The bot answers with ‚úÖ and the first run, or ‚ù
 - **See or cancel a job.** `!jobs` shows its next scheduled date and time, fixed UTC offset
   and latest outcome. Use `!jobs history 1` for up to seven recorded occurrences, with
   reasons for skips, stops and failures when available. `!jobs run 1` runs it now, and
-  its schedule stays the same. `!jobs cancel 1` removes the
+  its schedule stays the same. `!jobs cancel 1` (or `delete`) removes the
   schedule and its history. The terminal offers `/jobs`, `/jobs history 1` and
   `/jobs cancel 1` from the gateway's workspace with the same ezharness home.
+- **Pause a job.** `!jobs pause 1` stops its scheduled runs until you send `!jobs resume 1`. Runs that it missed
+  aren't made up for. You can still try it with `!jobs run 1`.
 - **What it can use.** Each run starts fresh with Tavily or Firecrawl (search and page reading),
   `feeds` and `weather`, if you approved them. The tools need bubblewrap. Jobs have access to search results and the prompt you entered.
   A run can use up to 150,000 estimated model tokens (`EZHARNESS_JOB_BUDGET_TOKENS`) and five minutes.
@@ -212,8 +215,22 @@ is at the next scheduled time. The bot answers with ‚úÖ and the first run, or ‚ù
   On reconnect, the gateway records the latest missed slot it can observe. Several days
   offline can therefore appear as one skip. An unconfirmed running or sending entry
   is shown as interrupted after its 15-minute start window.
-- **Where it goes.** A digest goes to the original encrypted chat, after the connector checks that
+- **Where it goes.** A digest goes to the encrypted chat where you added the job, or [moved it to](#get-replies-in-another-room), after the connector checks that
   only you and the bot are joined. A delivery already sent to Matrix can remain after cancellation.
+
+### Get replies in another room
+
+For example, a room that's only for alerts, with its own notification setting.
+
+1. In your Matrix app, create a private room with encryption on.
+2. Invite only the bot. It joins by itself. In a room with anyone else, it doesn't post what jobs say.
+3. In the new room, send `!jobs`. You see all your jobs, and which ones reply in another room.
+4. Send `!jobs move 1`, with the job's number, or `r1` for a reminder. `!jobs move all` moves everything.
+
+You should see **Moved here**. The schedule stays the same, and you don't have to approve a host job again.
+
+This works in rooms where you're verified and linked as the bot's owner, like for host jobs. From any of those you
+can also run, pause and cancel all your jobs. In another private room you only see the jobs that you added there.
 
 ## Host jobs
 
@@ -227,7 +244,7 @@ The interpreter and script need absolute paths. The script is a regular file of 
 (its last path part can't be a symbolic link), with up to 16 arguments of 256 bytes. Arguments are
 split at spaces; there is no quoting. The agent has no tool for this and can't create or change a
 host job. Only you can, by this command. `!jobs` lists them as `host: script name`, and
-`!jobs cancel 1` removes one. Send `!jobs run 1` to try it now: then you also hear about it when it
+`!jobs cancel 1` removes one, and `!jobs pause 1` stops it for a while. Send `!jobs run 1` to try it now: then you also hear about it when it
 went well and printed nothing.
 
 - **It is not sandboxed.** It runs outside the sandbox with your user's rights and no
