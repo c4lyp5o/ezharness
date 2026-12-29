@@ -31,6 +31,8 @@ pub enum Ev {
     Thinking(String),
     /// Drop the partially streamed reply (the request is being retried).
     Retract,
+    /// This reply wasn't the last after all: the agent was asked to go on, and reports again.
+    GoingOn { answer: String },
     ToolStart { id: String, verb: String, detail: String, depth: u8 },
     ToolOutput { id: String, chunk: String },
     ToolEnd { id: String, ok: bool, summary: String, diff: Vec<DiffLine> },
@@ -473,6 +475,8 @@ struct Agent<'a> {
     /// When the safety check answers for the user: it made a task list, and was told to go on with it.
     planned: bool,
     nudged: usize,
+    /// It has done nothing since it was last told that its list isn't finished.
+    idle: bool,
     /// It was asked to try what it changed.
     asked_to_try: bool,
     /// The model has answered in this turn.
@@ -650,7 +654,7 @@ impl<'a> Agent<'a> {
         ezllm::enter(&lock(&t.ctl.session_id));
         // The limits and the effort use ezllm's model details, when it is ezllm.
         ezllm::found(&t.cfg);
-        Agent { t, http: http_agent(t.cfg.timeout_secs), url: chat_url(&t.cfg), rounds: 0, used: RunUsage::default(), last_prompt: 0, limits: Limits::of(&t.cfg), budget: budget::TurnBudget::new(t.cfg.turn_budget_tokens), checks: Checks::default(), warned: false, pictures: vec![], passing: vec![], blind: false, context: vec![], calls: 0, acted: false, quiet: false, searching: false, planned: false, nudged: 0, asked_to_try: false, answered: false, stopped: None, tried: Default::default(), again: None, worked: false, stuck: 0, reads: ReadRounds::default(), ez_call: None, ez_left: None, ez_low: false, warned_low: false }
+        Agent { t, http: http_agent(t.cfg.timeout_secs), url: chat_url(&t.cfg), rounds: 0, used: RunUsage::default(), last_prompt: 0, limits: Limits::of(&t.cfg), budget: budget::TurnBudget::new(t.cfg.turn_budget_tokens), checks: Checks::default(), warned: false, pictures: vec![], passing: vec![], blind: false, context: vec![], calls: 0, acted: false, quiet: false, searching: false, planned: false, nudged: 0, idle: false, asked_to_try: false, answered: false, stopped: None, tried: Default::default(), again: None, worked: false, stuck: 0, reads: ReadRounds::default(), ez_call: None, ez_left: None, ez_low: false, warned_low: false }
     }
 
     fn summarize(&mut self, previous: &str, slice: &[Value], max_chars: usize, focus: Option<&str>) -> Result<String, String> {
@@ -909,6 +913,8 @@ impl<'a> Agent<'a> {
                 if !last && mended < MAX_MENDS && let Some((what, more)) = broken_reply(&text, cut_off) {
                     mended += 1;
                     let why = self.stopped.as_deref().unwrap_or("none given");
+                    // Half a report is worth keeping until the whole one is there; a slip isn't.
+                    self.send(if cut_off { Ev::GoingOn { answer: text.trim().to_string() } } else { Ev::Retract });
                     self.send(Ev::Info(format!("the model {what} (stop reason: {why}); asking it to go on")));
                     msgs.push(json!({"role": "user", "content": more}));
                     continue;
@@ -1059,6 +1065,7 @@ impl<'a> Agent<'a> {
         self.send(Ev::ToolEnd { id: call.id.clone(), ok: result.ok, summary: result.summary, diff: result.diff });
         if depth == 0 {
             self.calls += 1;
+            self.idle &= call.name == "todo";
             self.acted |= !call.reads(self.t);
             self.tried_once(call, result.ok, &content);
         }
@@ -1219,20 +1226,26 @@ impl<'a> Agent<'a> {
             return Ok(None);
         }
         let checked = self.checks.run(self.t, may_continue);
+        let goes_on = || self.send(Ev::GoingOn { answer: answer.trim().to_string() });
         if let Ok(Some(_)) = checked {
+            goes_on();
             return checked;
         }
         if checked.is_ok()
             && let Some(more) = hooks::done(self.t, answer, *continued).filter(|_| may_continue)
         {
             *continued += 1;
+            goes_on();
             return Ok(Some(more));
         }
         // It planned more than it did, and nobody is there to tell it to go on.
-        if checked.is_ok() && may_continue && self.alone() && self.planned && self.nudged < 2 {
+        // Not a second time if it found nothing to do: that only repeats the report.
+        if checked.is_ok() && may_continue && self.alone() && self.planned && self.nudged < 2 && !self.idle {
             let open: Vec<String> = lock(&self.t.ctl.todos).iter().filter(|t| t.status != crate::session::TodoStatus::Done).map(|t| t.content.clone()).collect();
             if !open.is_empty() {
+                goes_on();
                 self.nudged += 1;
+                self.idle = true;
                 return Ok(Some(format!("<system-reminder>Your task list still has: {}. The user isn't there to tell you to go on, so do what can be done without them, and bring the list up to date. Then give your whole report again, because the user only reads the last one. If what's left needs the user, say so there.</system-reminder>", open.join("; "))));
             }
         }
@@ -1241,6 +1254,7 @@ impl<'a> Agent<'a> {
         if checked.is_ok() && may_continue && self.alone() && !self.asked_to_try {
             let untried = self.checks.untried(self.t);
             if !untried.is_empty() {
+                goes_on();
                 self.asked_to_try = true;
                 self.send(Ev::Info("the agent changed code and ran nothing after; asking it to try the change".into()));
                 return Ok(Some(format!("<system-reminder>You changed {} and haven't run anything since. Before you finish, try the change: run the test, script or build that shows it works, and compare the result with what the user asked. If it can't be tried here, say why in your report. Then give your whole report again, because the user only reads the last one.</system-reminder>", untried.join(", "))));
@@ -2104,6 +2118,45 @@ pub(crate) mod tests {
             if asked {
                 assert!(sent.last().unwrap().contains(file));
             }
+            let _ = std::fs::remove_dir_all(base);
+        }
+    }
+
+    #[test]
+    fn alone_it_goes_on_with_its_list_while_that_helps() {
+        let list = json!({"tool": "todo", "args": {"todos": [{"content": "Ask the owner", "status": "pending"}]}});
+        let look = json!({"tool": "list_dir", "args": {"path": "."}});
+        // The same report again says it has nothing left to do; some work says it may have more.
+        for (replies, asked) in [
+            (vec![list.clone(), "One.".into(), "Two.".into()], 1),
+            (vec![list.clone(), "One.".into(), list.clone(), "Two.".into()], 1),
+            (vec![list.clone(), "One.".into(), look, "Two.".into(), "Three.".into()], 2),
+        ] {
+            let (mut c, base) = conversation("list");
+            c.ctl.user_answers.store(false, std::sync::atomic::Ordering::Relaxed);
+            let (url, _asked) = crate::hooks::tests::model(replies);
+            c.cfg.base_url = url;
+            let (tx, rx) = std::sync::mpsc::channel();
+            c.start_turn("Do it", tx, true).unwrap();
+            let (mut text, mut before) = (String::new(), 0);
+            let msgs = loop {
+                match rx.recv_timeout(Duration::from_secs(60)).unwrap() {
+                    Ev::Delta(d) => text.push_str(&d),
+                    Ev::ToolStart { .. } => text.clear(),
+                    Ev::GoingOn { answer } => {
+                        assert_eq!(answer, std::mem::take(&mut text));
+                        before += 1;
+                    }
+                    Ev::Done { msgs, error, .. } => {
+                        assert_eq!(error, None);
+                        break msgs;
+                    }
+                    _ => {}
+                }
+            };
+            let reminders = msgs.iter().filter(|m| m["content"].as_str().is_some_and(|c| c.contains("Your task list still has"))).count();
+            assert_eq!((reminders, before), (asked, asked), "{msgs:?}");
+            assert_eq!(text, if asked == 1 { "Two." } else { "Three." });
             let _ = std::fs::remove_dir_all(base);
         }
     }

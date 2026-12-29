@@ -138,7 +138,7 @@ impl Checks {
         self.fixes += 1;
         Ok(Some(format!(
             "<system-reminder>\nYou aren't done yet: your changes don't pass this project's check.\n{failed}\n\
-Fix the cause. Don't weaken the tests or the check to get there. It runs again when you're done (try {} of {MAX_FIXES}). If you can't fix it, say why and change nothing more.\n</system-reminder>",
+Fix the cause. Don't weaken the tests or the check to get there. It runs again when you're done (try {} of {MAX_FIXES}). If you can't fix it, say why and change nothing more. Then give your whole report again, because the user only reads the last one.\n</system-reminder>",
             self.fixes
         )))
     }

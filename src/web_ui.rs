@@ -502,18 +502,23 @@ impl App {
         self.partial_from = 0;
     }
 
+    /// What it said before a tool, or before it was asked to go on, is a paragraph of its own.
+    fn end_paragraph(&mut self) {
+        if !self.partial.is_empty() && !self.partial.ends_with("\n\n") {
+            self.partial.push_str("\n\n");
+        }
+        self.partial_from = self.partial.len();
+    }
+
     fn event(&mut self, event: Ev) {
         match event {
             Ev::Delta(text) => self.partial.push_str(&text),
             Ev::Retract => self.partial.truncate(self.partial_from),
+            Ev::GoingOn { .. } => self.end_paragraph(),
             Ev::ToolStart {
                 id, verb, detail, ..
             } => {
-                // What it said before the tool is a paragraph of its own.
-                if !self.partial.is_empty() && !self.partial.ends_with("\n\n") {
-                    self.partial.push_str("\n\n");
-                }
-                self.partial_from = self.partial.len();
+                self.end_paragraph();
                 if self.activity.len() >= 64 {
                     self.activity.remove(0);
                 }
@@ -819,6 +824,9 @@ mod tests {
         app.event(Ev::Retract);
         app.event(Ev::Delta("Now I know.".into()));
         assert_eq!(app.snapshot()["partial"], "Let me look.\n\nNow I know.");
+        app.event(Ev::GoingOn { answer: "Now I know.".into() });
+        app.event(Ev::Delta("Still so.".into()));
+        assert_eq!(app.snapshot()["partial"], "Let me look.\n\nNow I know.\n\nStill so.");
         let _ = std::fs::remove_dir_all(base);
     }
 

@@ -497,6 +497,7 @@ impl App {
                     }
                 self.push(Kind::Thinking { text: t, streaming: true, started: Instant::now(), took: None });
             }
+            Ev::GoingOn { .. } => self.end_streams(),
             Ev::Retract => {
                 while self.entries.last().is_some_and(|e| matches!(e.kind, Kind::Assistant { streaming: true, .. } | Kind::Thinking { streaming: true, .. })) {
                     self.entries.pop();

@@ -332,6 +332,8 @@ struct TurnView {
     todos: Vec<Todo>,
     /// Reply text of the current model round.
     text: String,
+    /// What it reported before it was asked to go on, until it reports again.
+    report: Option<String>,
     progress: Progress,
     dirty: bool,
     last_edit: Instant,
@@ -349,7 +351,7 @@ struct TurnView {
 
 impl TurnView {
     fn new(compacting: bool) -> Self {
-        TurnView { started: Instant::now(), steps: vec![], todos: vec![], text: String::new(), progress: Progress::NotSent, dirty: false, last_edit: Instant::now(), compacting, threaded: 0, last_active: Instant::now(), running: HashMap::new(), prompt: 0 }
+        TurnView { started: Instant::now(), steps: vec![], todos: vec![], text: String::new(), report: None, progress: Progress::NotSent, dirty: false, last_edit: Instant::now(), compacting, threaded: 0, last_active: Instant::now(), running: HashMap::new(), prompt: 0 }
     }
     fn render(&self, phase: &Phase) -> String {
         render::activity(&self.steps, &self.todos, self.started.elapsed(), phase)
@@ -1015,6 +1017,14 @@ impl Gateway {
         match ev {
             Ev::Delta(d) => v.text.push_str(&d),
             Ev::Retract => v.text.clear(),
+            Ev::GoingOn { answer } => {
+                let said = std::mem::take(&mut v.text);
+                if !said.trim().is_empty() {
+                    v.steps.push(Step::Said(said.trim().to_string()));
+                }
+                v.report = Some(answer).filter(|a| !a.is_empty());
+                v.dirty = true;
+            }
             Ev::ToolStart { id, verb, detail, depth } => {
                 let said = std::mem::take(&mut v.text);
                 if !said.trim().is_empty() {
@@ -1076,6 +1086,7 @@ impl Gateway {
             Ev::Usage { last_prompt, .. } => v.prompt = last_prompt,
             Ev::Checked { answer, report } => {
                 v.text = with_report(&mut v.steps, &answer, &report);
+                v.report = None;
                 v.dirty = true;
             }
             Ev::Thinking(_) | Ev::ToolOutput { .. } | Ev::Done { .. } => {}
@@ -1109,7 +1120,8 @@ impl Gateway {
         }
         // The answer goes out first: under a rate limit, the final progress
         // edit is the one that can wait.
-        let answer = v.text.trim();
+        // If it was asked to go on and never got to report again, the report from before counts.
+        let answer = v.report.as_deref().filter(|_| error.is_some() || v.text.trim().is_empty()).unwrap_or(v.text.trim());
         if !answer.is_empty() {
             self.out.say(chat, answer, false);
         }
@@ -2300,6 +2312,40 @@ done
         assert!(got[said..moved].contains("🔸 Next: Run it · 1 of 2 done · 11:0") && !got.contains("$short"), "{got}");
         let message = &got[got[..said].rfind('{').unwrap()..moved];
         assert!(message.starts_with(r#"{"type":"send""#) && !message.contains("notice"), "a message that notifies: {got}");
+        gw.shutdown(&rx);
+        let _ = std::fs::remove_dir_all(base);
+    }
+
+    #[cfg(unix)] // The stand-in connector is a shell script.
+    #[test]
+    fn only_the_last_report_is_sent() {
+        let (rt, _, base) = crate::tools::tests::test_rt("gateway-last-report");
+        let state = base.join("connector");
+        let (mut gw, rx) = gateway(rt, &state);
+        gw.start_connector().unwrap();
+        while !gw.out.conn.ready {
+            gw.handle(rx.recv_timeout(Duration::from_secs(10)).unwrap());
+        }
+        gw.ensure_chat("room");
+        for (n, again, error) in [(1, "Second report 1.", None), (2, "", Some("HTTP 502: Bad Gateway")), (3, "Second rep", Some("cancelled")), (4, "", None)] {
+            gw.active = Some("room".into());
+            gw.chats.get_mut("room").unwrap().view = Some(TurnView::new(false));
+            gw.on_agent("room", Ev::Delta(format!("First report {n}.")));
+            gw.on_agent("room", Ev::GoingOn { answer: format!("First report {n}.") });
+            gw.on_agent("room", Ev::Delta(again.into()));
+            gw.on_agent("room", Ev::Done { msgs: vec![], summary: String::new(), error: error.map(String::from), rounds: 2, took: Duration::ZERO, used: RunUsage::default() });
+        }
+        gw.out.say("room", "the end", false);
+        let got = || std::fs::read_to_string(state.join("got")).unwrap_or_default();
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while !got().contains("the end") && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        let got = got();
+        let sent = |text: &str| got.matches(&format!(r#""text":"{text}""#)).count();
+        assert_eq!((sent("Second report 1."), got.matches("First report 1").count()), (1, 0), "the new report, alone: {got}");
+        assert_eq!((sent("First report 2."), sent("First report 3."), sent("First report 4.")), (1, 1, 1), "no new report: the one from before isn't lost: {got}");
+        assert!(!got.contains("Second rep\""), "half a report: {got}");
         gw.shutdown(&rx);
         let _ = std::fs::remove_dir_all(base);
     }

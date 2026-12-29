@@ -428,7 +428,7 @@ pub fn done(t: &Turn, answer: &str, continued: usize) -> Option<String> {
         let _ = t.tx.send(Ev::Warn(format!("stopped here: plugins made the agent continue {MAX_CONTINUES} times already")));
         return None;
     }
-    Some(format!("<system-reminder>\nYou aren't done yet: {}\n</system-reminder>", why.replace("system-reminder", "system reminder")))
+    Some(format!("<system-reminder>\nYou aren't done yet: {}\nThen give your whole report again, because the user only reads the last one.\n</system-reminder>", why.replace("system-reminder", "system reminder")))
 }
 
 /// Is there a hook about this tool call?

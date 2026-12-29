@@ -593,6 +593,10 @@ fn headless(cfg: config::AiConfig, rt: Arc<Runtime>, mode: Mode, prompt: String,
                 let _ = out.flush();
                 at_line_start = d.ends_with('\n');
             }
+            Ev::GoingOn { .. } => {
+                let _ = writeln!(out, "{}", if at_line_start { "" } else { "\n" });
+                at_line_start = true;
+            }
             Ev::ToolStart { verb, detail, depth, .. } => {
                 if !at_line_start {
                     let _ = writeln!(out);

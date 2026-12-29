@@ -36,6 +36,8 @@ Your own scripts can run on a schedule, and backups are smaller. If you use the 
 
 ### Fixed
 
+- In chat, a task with something left on its list could send you the same report two or three times in one message. You
+  get only the last one, and if the task breaks off before that, the one it already had.
 - In the browser on a phone, the **Send** button was partly off the screen.
 - In the browser, error messages disappeared after a second.
 - Messages about a step that failed were cut off in the middle of a word.
