@@ -197,7 +197,8 @@ is at the next scheduled time. The bot answers with ‚úÖ and the first run, or ‚ù
 
 - **See or cancel a job.** `!jobs` shows its next scheduled date and time, fixed UTC offset
   and latest outcome. Use `!jobs history 1` for up to seven recorded occurrences, with
-  reasons for skips, stops and failures when available. `!jobs cancel 1` removes the
+  reasons for skips, stops and failures when available. `!jobs run 1` runs it now, and
+  its schedule stays the same. `!jobs cancel 1` removes the
   schedule and its history. The terminal offers `/jobs`, `/jobs history 1` and
   `/jobs cancel 1` from the gateway's workspace with the same ezharness home.
 - **What it can use.** Each run starts fresh with Tavily or Firecrawl (search and page reading),
@@ -226,7 +227,8 @@ The interpreter and script need absolute paths. The script is a regular file of 
 (its last path part can't be a symbolic link), with up to 16 arguments of 256 bytes. Arguments are
 split at spaces; there is no quoting. The agent has no tool for this and can't create or change a
 host job. Only you can, by this command. `!jobs` lists them as `host: script name`, and
-`!jobs cancel 1` removes one.
+`!jobs cancel 1` removes one. Send `!jobs run 1` to try it now: then you also hear about it when it
+went well and printed nothing.
 
 - **It is not sandboxed.** It runs outside the sandbox with your user's rights and no
   input, and is stopped after 120 seconds. Of the environment it gets only `HOME`, and a `PATH` with the system's
@@ -346,7 +348,7 @@ through.
 | `!model NAME` | switch model |
 | `!effort xhigh` | how hard the model thinks: `minimal`, `low`, `medium`, `high`, `xhigh`, `max`, or `off` for the model's own. If the model refuses a level, it uses the next one down and says so |
 | `!todo` | show its task list |
-| `!jobs` | your reminders and daily research: list, add or cancel |
+| `!jobs` | your reminders, daily research and host jobs: list, add, run now or cancel |
 | `!diff` | show uncommitted changes |
 | `!voice on`, `off` or `auto` | [read answers aloud](voice.md#hear-the-answers): all, none, or only those to voice notes |
 | `!undo` | revert its last turn's file edits (shell effects aren't tracked) |

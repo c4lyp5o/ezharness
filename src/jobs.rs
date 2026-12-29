@@ -137,11 +137,7 @@ impl Schedule {
     pub fn describe(self, now: i64) -> String {
         match self {
             Self::Daily { daily } => format!("every day at {}, next run {}", daily.label(), self.next_label(now)),
-            Self::Interval { interval } => {
-                let s = interval.seconds;
-                let every = if s % 3600 == 0 { format!("{}h", s / 3600) } else if s % 60 == 0 { format!("{}m", s / 60) } else { format!("{s}s") };
-                format!("every {every}, first run {}", self.timestamp(interval.anchor))
-            }
+            Self::Interval { interval } => format!("{}, first run {}", self.label(), self.timestamp(interval.anchor)),
         }
     }
 
@@ -161,7 +157,7 @@ impl Schedule {
         self.next_at(now).map(|at| self.timestamp(at)).unwrap_or_else(|| "none".into())
     }
     fn label(self) -> String {
-        match self { Self::Daily { daily } => format!("daily {}", daily.label()), Self::Interval { interval } => format!("every {} seconds from {}", interval.seconds, interval.anchor) }
+        match self { Self::Daily { daily } => format!("daily {}", daily.label()), Self::Interval { interval } => match interval.seconds { s if s % 3600 == 0 => format!("every {}h", s / 3600), s if s % 60 == 0 => format!("every {}m", s / 60), s => format!("every {s}s") } }
     }
 }
 
@@ -684,6 +680,23 @@ impl Store {
         })
     }
 
+    /// Take a job to run now, as the user asked. Its schedule stays as it is. Only
+    /// for when no job is running here: what the store says is running is then
+    /// from another time, and left alone until it's surely over.
+    pub fn claim_now(&self, id: u64, destination: &Destination, now: i64) -> Result<(Job, i64), String> {
+        self.with(|state| {
+            let j = state.jobs.iter_mut().find(|j| j.id == id && j.destination == *destination).ok_or_else(|| format!("No scheduled job #{id} here."))?;
+            if j.last.as_ref().is_some_and(|r| matches!(r.status, Status::Running | Status::Sending) && now.saturating_sub(r.occurrence) <= GRACE) {
+                return Err(format!("Job #{id} may still be running. Try again in a few minutes."));
+            }
+            let occurrence = j.runs().first().map_or(now, |r| now.max(r.occurrence + 1));
+            if let Some(old) = j.last.replace(Run { occurrence, status: Status::Running, reason: None }) {
+                j.push_history(old);
+            }
+            Ok(((j.clone(), occurrence), true))
+        })
+    }
+
     pub fn active(&self, id: u64) -> Result<bool, String> {
         self.with(|state| Ok((state.jobs.iter().any(|j| j.id == id), false)))
     }
@@ -897,7 +910,7 @@ mod tests {
         store.record_missed(225, 221, &dest.account, &allow).unwrap();
         assert!(store.claim(225, 221, &dest.account, &allow).unwrap().is_none());
         assert!(store.history(1, Some(&dest), 225).unwrap().contains("skipped"));
-        assert!(store.list(Some(&dest), 225).unwrap().contains("every 60 seconds"));
+        assert!(store.list(Some(&dest), 225).unwrap().contains("every 1m ·"));
         let saved: serde_json::Value = serde_json::from_slice(&fs::read(&store.0).unwrap()).unwrap();
         assert_eq!(saved["jobs"][0]["interval"]["seconds"], 60);
     }

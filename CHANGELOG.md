@@ -11,6 +11,7 @@ and versions follow [Semantic Versioning](https://semver.org/).
   `!jobs host every 30m /usr/bin/python3 /home/you/check.py` in your encrypted chat. You hear about it when it prints
   something or fails. It runs outside the sandbox, and only you can add or cancel one. Linux only.
   [How it works](docs/messaging-runbook.md#host-jobs)
+- `!jobs run 1` runs a scheduled job now, so you can see that it works.
 
 ### Changed
 
@@ -20,6 +21,7 @@ and versions follow [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- In a long task, your agent couldn't look at any more pictures after the first 8. Now older ones make room.
 - A plugin that has a file with a name ending in `.lock` was off after you restored a backup.
 
 ## [1.0.0] - 2026-12-27

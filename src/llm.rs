@@ -1045,7 +1045,8 @@ impl<'a> Agent<'a> {
     fn end(&mut self, call: &Call, depth: u8, mut result: ToolResult) -> Value {
         match result.picture.take() {
             Some(url) if call.name == "plugin" => self.passing_by(url),
-            Some(_) if self.opened() >= pictures::MAX => result = ToolResult::err(format!("that's enough pictures for one message ({})", pictures::MAX)),
+            // A long task looks at its own work many times: from here on, only the latest stay.
+            Some(url) if self.opened() >= pictures::MAX => self.passing_by(url),
             Some(url) => self.pictures.push(url),
             None => {}
         }
@@ -1171,12 +1172,12 @@ impl<'a> Agent<'a> {
         (self.stuck == STUCK_WARN).then(|| format!("<system-reminder>Nothing has worked in the last {STUCK_WARN} rounds. Step back: say what you know, what you've ruled out, and try another way.</system-reminder>"))
     }
 
-    /// How many pictures the user sent or the agent opened: those stay.
+    /// How many pictures the user sent or the agent opened that stay: the first `MAX`.
     fn opened(&self) -> usize {
         self.pictures.len() - self.passing.len()
     }
 
-    /// A picture from a plugin. A task can take many, and only the latest say how things are now.
+    /// A picture from a plugin, or one that the agent opened after many others. A task can take many, and only the latest say how things are now.
     fn passing_by(&mut self, url: String) {
         let there: Vec<usize> = self.passing.iter().copied().filter(|n| !self.pictures[*n].is_empty()).collect();
         if there.len() >= pictures::MAX {
@@ -2525,11 +2526,15 @@ pub(crate) mod tests {
         }
         assert_eq!(most, 1 + pictures::MAX);
         assert_eq!(agent.opened(), 1);
-        // What you open yourself still has its limit.
+        // What it opens itself stays, up to a limit. After that, those make room too.
         for _ in 1..pictures::MAX {
             assert_eq!(show(&mut agent, "read_file", "mine".into()), "shown");
         }
-        assert!(show(&mut agent, "read_file", "mine".into()).contains("enough pictures"));
+        for n in 0..40 {
+            assert_eq!(show(&mut agent, "read_file", format!("later {n}")), "shown");
+            let there: Vec<&String> = agent.pictures.iter().filter(|p| !p.is_empty()).collect();
+            assert!(there.iter().filter(|p| **p == "mine").count() == pictures::MAX && *there[there.len() - 1] == format!("later {n}") && there.len() <= 2 * pictures::MAX, "{there:?}");
+        }
         let _ = std::fs::remove_dir_all(base);
     }
 

@@ -42,6 +42,8 @@ pub(super) struct Scheduler {
     online_since: i64,
     next_poll: Option<Instant>,
     running: Option<Running>,
+    /// The user asked for the run that's going on, so they hear how it went.
+    asked: bool,
     delivery: Option<Delivery>,
     /// How runs (job, occurrence) ended that couldn't be saved yet, like with a
     /// full disk. The job doesn't run again while the store says it's running.
@@ -172,13 +174,18 @@ impl Gateway {
             return;
         }
         let dest = Destination { account: self.scheduler.account.clone(), chat: chat.into(), owner: owner.into() };
+        if let Some(("run", id)) = args.split_once(char::is_whitespace) {
+            let text = self.run_now(&dest, id).unwrap_or_else(|e| format!("❌ **Not started.** {e}"));
+            self.send_private(&dest, &text);
+            return;
+        }
         let action = || -> Result<String, String> {
             let store = Store::new(&self.rt.paths)?;
             let now = jobs::now();
             if args.is_empty() || args == "list" {
                 let reminders = reminders::list(&self.rt.paths, Some(&dest))?;
                 let reminders = if reminders.is_empty() { String::new() } else { format!("🔔 **Reminders**\n\n{}\n\n", reminders.iter().map(|r| render::escape(r)).collect::<Vec<_>>().join("\n\n")) };
-                return store.list(Some(&dest), now).map(|s| format!("{reminders}🔬 **Daily research**\n\n{s}\n\n`!jobs add 07:00 +08:00 research prompt` · `!jobs history ID` · `!jobs cancel ID`"));
+                return store.list(Some(&dest), now).map(|s| format!("{reminders}🔬 **Jobs**\n\n{s}\n\n`!jobs add 07:00 +08:00 research prompt` · `!jobs run ID` · `!jobs history ID` · `!jobs cancel ID`"));
             }
             let (verb, arg) = args.split_once(char::is_whitespace).unwrap_or((args, ""));
             match verb {
@@ -214,7 +221,7 @@ impl Gateway {
                         let action = HostAction::new(req.interpreter, req.script, req.args, &bytes)?;
                         let id = store.add_host(dest.clone(), req.schedule, action.clone(), now)?;
                         Ok::<_, String>(format!(
-                            "✅ **Host job #{id} scheduled.**\n\n⚠️ It runs **outside the sandbox, on this computer, with your user's rights**, and posts here only when it prints something, fails or times out (120 seconds). The interpreter and anything the script calls are not pinned, only the script bytes.\n\nInterpreter: {}\nScript: {}\nArguments: {}\nSHA-256: `{}…` (it runs only while the file is unchanged)\nSchedule: {}\n\n`!jobs cancel {id}` removes it",
+                            "✅ **Host job #{id} scheduled.**\n\n⚠️ It runs **outside the sandbox, on this computer, with your user's rights**, and posts here only when it prints something, fails or times out (120 seconds). The interpreter and anything the script calls are not pinned, only the script bytes.\n\nInterpreter: {}\nScript: {}\nArguments: {}\nSHA-256: `{}…` (it runs only while the file is unchanged)\nSchedule: {}\n\n`!jobs run {id}` tries it now · `!jobs cancel {id}` removes it",
                             render::code(&action.interpreter), render::code(&action.script),
                             if action.args.is_empty() { "none".into() } else { action.args.iter().map(|a| render::code(a)).collect::<Vec<_>>().join(" ") },
                             &action.sha256[..12], req.schedule.describe(now)))
@@ -226,12 +233,24 @@ impl Gateway {
                     Some(id) => reminders::cancel(&self.rt.paths, id, Some(&dest)),
                     None => store.cancel(jobs::job_id(arg)?, Some(&dest)),
                 },
-                _ => Err("Use `!jobs add HH:MM +HH:MM research prompt`, `!jobs host every 30m INTERPRETER SCRIPT`, `!jobs history ID` or `!jobs cancel ID`.".into()),
+                _ => Err("Use `!jobs add HH:MM +HH:MM research prompt`, `!jobs host every 30m INTERPRETER SCRIPT`, `!jobs run ID`, `!jobs history ID` or `!jobs cancel ID`.".into()),
             }
         };
         let text = action().unwrap_or_else(|e| e);
         self.scheduler.next_poll = None;
         self.send_private(&dest, &text);
+    }
+
+    /// Run a job of this chat now, whatever its schedule.
+    fn run_now(&mut self, dest: &Destination, id: &str) -> Result<String, String> {
+        let id = jobs::job_id(id.trim())?;
+        if self.scheduler.running.is_some() || self.scheduler.delivery.is_some() {
+            return Err("Another job is running. Try again when it's done.".into());
+        }
+        let (job, occurrence) = Store::new(&self.rt.paths)?.claim_now(id, dest, jobs::now())?;
+        self.start_job(job, occurrence);
+        self.scheduler.asked = true;
+        Ok(format!("▶️ **Running job #{id} now.** You'll get a message when it's done. Its schedule stays the same."))
     }
 
     fn send_private(&mut self, dest: &Destination, text: &str) -> u64 {
@@ -347,6 +366,7 @@ impl Gateway {
     }
 
     pub(super) fn start_job(&mut self, job: Job, occurrence: i64) {
+        self.scheduler.asked = false;
         if let Some(action) = job.host.clone() {
             // Owner-approved program, not a model turn. Its output goes to nobody but the owner.
             let ctl = Controls::new(crate::config::Mode::Auto);
@@ -440,6 +460,9 @@ impl Gateway {
             self.save_job_status(r.id, r.occurrence, Status::Stopped, Some(Reason::HostStopped));
         } else {
             match (result.report, result.failed) {
+                (None, _) if self.scheduler.asked => {
+                    self.deliver_message(r.id, r.occurrence, &r.destination, &format!("**Host job #{}**\n\nDone: it went well, and printed nothing.", r.id), Status::Sent, None);
+                }
                 // Nothing to say: no message.
                 (None, _) => { self.save_job_status(r.id, r.occurrence, Status::Sent, None); }
                 (Some(text), failed) => {
@@ -965,6 +988,35 @@ mod tests {
         assert!(store.history(1, Some(&dest), 100).unwrap().contains("· stopped · host script stopped"));
         // The next gateway comes online at 150.
         assert_eq!(store.claim(160, 150, "bot", &gw.allow).unwrap().expect("it doesn't wait").1, 160);
+        std::fs::remove_dir_all(base).unwrap();
+    }
+
+    #[test]
+    #[cfg(target_os = "linux")]
+    fn the_user_runs_a_job_now_and_hears_that_it_went_well() {
+        let (mut gw, rx, store, dest, base) = with_host_job("host-now", "exit 0");
+        let mut other = dest.clone();
+        other.chat = "!elsewhere:x".into();
+        assert!(gw.run_now(&other, "1").unwrap_err().contains("No scheduled job #1"));
+        for _ in 0..2 {
+            gw.job_command(&dest.chat, &dest.owner, true, "run 1");
+            assert!(gw.scheduler.running.is_some() && gw.run_now(&dest, "1").unwrap_err().contains("Another job is running"));
+            let r = loop {
+                if let Input::HostJobDone(r) = rx.recv_timeout(Duration::from_secs(10)).unwrap() { break r; }
+            };
+            gw.finish_host_job(r);
+            assert!(gw.scheduler.delivery.is_some(), "it says so, as the user asked");
+            gw.complete_delivery(None, true);
+        }
+        let now = jobs::now();
+        assert_eq!(store.history(1, Some(&dest), now).unwrap().matches("· sent").count(), 2);
+        // Its schedule goes on, and then it's silent again.
+        let (job, occurrence) = store.claim(now + 120, 0, "bot", &gw.allow).unwrap().unwrap();
+        assert_eq!((occurrence - 100) % 60, 0);
+        assert!(store.claim_now(1, &dest, now + 121).err().unwrap().contains("may still be running"));
+        gw.start_job(job, occurrence);
+        gw.finish_host_job(HostResult { report: None, failed: false, stopped: false });
+        assert!(gw.scheduler.delivery.is_none());
         std::fs::remove_dir_all(base).unwrap();
     }
 }

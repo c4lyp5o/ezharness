@@ -86,6 +86,8 @@ pub fn read_reply(resp: ureq::http::Response<ureq::Body>, cancel: &AtomicBool, s
     let (mut content, mut calls, mut saw_event, mut finished) = (String::new(), Vec::new(), false, false);
     let mut finish_reason: Option<String> = None;
     let mut anthropic = (cfg.provider == AiProvider::Anthropic).then(super::anthropic::Stream::default);
+    // Always after the same time? Then something on the way, like a proxy, has a limit.
+    let began = std::time::Instant::now();
     // Read elsewhere, so that a model that takes its time can't hold up a stop.
     let body = resp.into_body();
     let (tx, lines) = mpsc::channel();
@@ -109,7 +111,7 @@ pub fn read_reply(resp: ureq::http::Response<ureq::Body>, cancel: &AtomicBool, s
         }
         let line = line.map_err(|e| {
             let timed_out = e.kind() == std::io::ErrorKind::TimedOut || e.to_string().to_lowercase().contains("timeout");
-            if timed_out { silent_for(cfg.timeout_secs) } else { format!("stream broke off: {e}") }
+            if timed_out { silent_for(cfg.timeout_secs) } else { format!("stream broke off after {}s: {e}", began.elapsed().as_secs()) }
         })?;
         let Some(data) = line.strip_prefix("data:").map(str::trim) else { continue };
         if data == "[DONE]" && anthropic.is_none() {
