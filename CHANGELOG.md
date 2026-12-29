@@ -12,6 +12,16 @@ and versions follow [Semantic Versioning](https://semver.org/).
   something or fails. It runs outside the sandbox, and only you can add or cancel one. Linux only.
   [How it works](docs/messaging-runbook.md#host-jobs)
 
+### Changed
+
+- **Smaller backups.** The nightly backup has your chats, memory, settings, plugins and skills, and packs the memory.
+  It no longer has the files in your workspace, the agent's scratch files, the browser's logins or the phone's
+  connection. To get it, [set the backup up again](docs/upgrading.md#from-10-smaller-backups).
+
+### Fixed
+
+- A plugin that has a file with a name ending in `.lock` was off after you restored a backup.
+
 ## [1.0.0] - 2026-12-27
 
 The first stable release. ezharness is an AI assistant that works on your own computer: give it a folder and a task,

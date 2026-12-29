@@ -3,6 +3,18 @@
 Install the new version the usual way ([update](install.md#update)), then do what applies to you
 below. Each section names the version it's about.
 
+## From 1.0: smaller backups
+
+Backups now have your chats, memory, settings, plugins and skills. They no longer have the files in your workspace,
+the agent's scratch files, the browser's logins or the phone's connection. **Copy what you need from
+`~/.ezharness/workspace` somewhere else first.** Then set the backup up again, with the folder you use now:
+
+```sh
+./backup setup /mnt/my-drive/ezharness-backups
+```
+
+Backups you already have can still be restored.
+
 ## From 0.6 to 1.0: the backup script
 
 If you use the nightly backup, set it up again with the folder you use now. The new script leaves out build output

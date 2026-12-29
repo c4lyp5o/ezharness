@@ -51,7 +51,7 @@ It goes by the button's text, in English and Malay, so it can miss some.
 Your logins go when the browser closes, after 10 minutes without use.
 
 - **Keep me signed in** keeps them on this computer, in `~/.ezharness/plugin-data/browser`. Whoever can read
-  your files there could use them, and your backups have them too. The browser starts again when you turn it on.
+  your files there could use them. Your backups don't have them. The browser starts again when you turn it on.
 - **Forget all** closes the browser and removes them.
 
 ## Open it from another device

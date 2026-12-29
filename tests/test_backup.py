@@ -49,7 +49,23 @@ class BackupTest(unittest.TestCase):
         self.env.pop("EZHARNESS_HOME", None)
         for name, text in {
             ".env": "EZHARNESS_API_KEY=secret-in-the-backup\n",
-            "memory.sqlite3": "what it remembers",
+            "SOUL.md": "who it is",
+            "USER.md": "who you are",
+            "allowed-sites": "example.com",
+            "before-cleanup.tgz": "an old archive",
+            "skills/cook/SKILL.md": "a skill",
+            "plugins/time/plugin.json": "{}",
+            "plugins/time/.ezharness-mcp/time/.lock": "",
+            "plugin-store/0a1b/time/plugin.json": "copied again from plugins",
+            "plugin-data/browser/profile/Cookies": "logins to websites",
+            "plugin-data/phone/phone/key": "the phone's connection",
+            "plugin-data/notes/server/notes.json": "what a plugin saved",
+            "cache/big": "can be made again",
+            "projects/-w/MEMORY.md": "about the project",
+            "projects/-w/jobs.json": "[]",
+            "projects/-w/sessions/chats.json": "{}",
+            "projects/-w/skills/scratch/SKILL.md": "a skill with that name",
+            "memory.sqlite3": "what it remembers " * 100_000,
             "reminders-1.json": "[]",
             "reminders-1.lock": "",
             "memory-models/model.onnx": "can be downloaded",
@@ -57,19 +73,14 @@ class BackupTest(unittest.TestCase):
             "connectors/matrix/session.json": "the Matrix login",
             "connectors/matrix/store/crypto.sqlite3": "old keys",
             "workspace/notes/note.txt": "a note",
-            "workspace/projects/app/node_modules/x.js": "can be installed",
-            "workspace/projects/app/target/CACHEDIR.TAG": "can be built",
-            "workspace/projects/app/backup": "a file with the name of ours",
-            "projects/-w/scratch/fix.patch": "only here",
-            "projects/-w/scratch/try/target/CACHEDIR.TAG": "can be built",
-            "projects/-w/scratch/try/node_modules/x.js": "can be installed",
+            "projects/-w/scratch/inbox/photo.jpg": "a file from chat",
         }.items():
             path = self.state / name
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_text(text)
         (self.state / ".env").chmod(0o600)
-        (self.state / "workspace/link").symlink_to("/usr/bin/python3")
-        os.link(self.state / "workspace/notes/note.txt", self.state / "workspace/notes/twin.txt")
+        (self.state / "skills/cook/link").symlink_to("/usr/bin/python3")
+        os.link(self.state / "skills/cook/SKILL.md", self.state / "skills/cook/twin.md")
         self.service = self.home / ".config/systemd/user/ezharness-gateway.service"
         self.service.parent.mkdir(parents=True)
         self.service.write_text("[Service]\n")
@@ -113,6 +124,7 @@ class BackupTest(unittest.TestCase):
         self.assertEqual(len(self.files()), 1, self.files())
         sealed = (self.drive / self.files()[0]).read_bytes()
         self.assertNotIn(b"secret-in-the-backup", sealed)
+        self.assertLess(len(sealed), 100_000, "the memory isn't packed")
         own = self.state / "backup"
         self.assertEqual((own.stat().st_mode & 0o777, (own / "password").stat().st_mode & 0o777), (0o700, 0o600))
         self.assertEqual(sorted(p.name for p in own.iterdir()), ["backup", "last.json", "lock", "password", "settings.json"])
@@ -138,11 +150,15 @@ class BackupTest(unittest.TestCase):
         self.assertIn("ezharness-matrix login", said)
         found = sorted(str(p.relative_to(self.state)) for p in self.state.rglob("*") if not p.is_dir() or p.is_symlink())
         self.assertEqual(found, sorted([
-            ".env", "connectors/matrix/pins.json", "memory.sqlite3", "projects/-w/scratch/fix.patch", "reminders-1.json", "workspace/link", "workspace/notes/note.txt",
-            "workspace/notes/twin.txt", "workspace/projects/app/backup"]))
-        self.assertEqual((self.state / "memory.sqlite3").read_text(), "what it remembers")
-        self.assertEqual((self.state / "workspace/notes/twin.txt").read_text(), "a note")
-        self.assertEqual(os.readlink(self.state / "workspace/link"), "/usr/bin/python3")
+            ".env", "SOUL.md", "USER.md", "allowed-sites", "connectors/matrix/pins.json", "memory.sqlite3",
+            "plugin-data/notes/server/notes.json", "plugins/time/.ezharness-mcp/time/.lock", "plugins/time/plugin.json",
+            "projects/-w/MEMORY.md", "projects/-w/jobs.json", "projects/-w/sessions/chats.json", "projects/-w/skills/scratch/SKILL.md",
+            "reminders-1.json", "skills/cook/SKILL.md", "skills/cook/link", "skills/cook/twin.md"]))
+        # The gateway doesn't start without it.
+        self.assertTrue((self.state / "workspace").is_dir())
+        self.assertEqual((self.state / "memory.sqlite3").read_text(), "what it remembers " * 100_000)
+        self.assertEqual((self.state / "skills/cook/twin.md").read_text(), "a skill")
+        self.assertEqual(os.readlink(self.state / "skills/cook/link"), "/usr/bin/python3")
         self.assertEqual((self.state / ".env").stat().st_mode & 0o777, 0o600)
         self.assertEqual(self.state.stat().st_mode & 0o777, 0o700)
         self.assertEqual(self.service.read_text(), "[Service]\n")

@@ -100,6 +100,6 @@ Every answer is in `~/.ezharness/checks.log`.
 - **Code that it pushes can run by itself** on GitHub, in your project's automatic builds, with the passwords
   you gave them. The check sees which files are pushed, but a fooled agent could hide some.
 - **It can make mistakes in its folders,** and the check doesn't look at ordinary edits. Keep your
-  projects in git and push them, and [turn on backups](recovery.md).
+  projects in git and push them. [Backups](recovery.md) keep your chats and memory, not your projects.
 
 **Not working?** [Messaging troubleshooting](messaging-troubleshooting.md#the-bot-ignores-my-message-or-explains-why) · **Every setting:** [environment.md](environment.md#agent-and-confinement)

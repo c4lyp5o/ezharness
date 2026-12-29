@@ -16,14 +16,17 @@ without it, not even you. Then it makes the first one, and one every night at 3:
 
 | What | |
 |---|---|
-| **In a backup** | chats, memory, reminders, jobs, settings with your keys, plugins, skills, and the workspace if it's in `~/.ezharness` |
-| **Not in it** | the bot's Matrix login, the voice apps, the memory's search models, and what projects can make again (`node_modules`, `.venv`, build folders) |
+| **In a backup** | chats, memory, who your agent is (`SOUL.md`) and who you are (`USER.md`), reminders, jobs, settings with your keys, plugins with what they saved, and skills |
+| **Not in it** | the files in your workspace, the agent's scratch files with what you sent it in chat, the browser's logins, the phone's connection, the bot's Matrix login, the voice apps, and the memory's search models |
 | **Kept** | one a day for 7 days, and one a week for 4 weeks |
 
 - **Is it working?** `ezharness -C YOUR-WORKSPACE doctor` warns you when the last one is more than two days old.
 - **Make one now:** `./backup run`. After it's written, it's read back to check that it opens.
 - **Turn it off:** `./backup off`. The backups you have stay.
 - The password is also in `~/.ezharness/backup/`, where only you can read it.
+
+**Your workspace isn't in the backup,** also when it's in `~/.ezharness/workspace`. Keep your projects in git and push
+them, and copy other files you need somewhere else.
 
 **Don't just copy `~/.ezharness`.** The Matrix login in an old copy is out of date: the bot then does
 old messages again, and doesn't answer new ones.

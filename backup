@@ -36,13 +36,16 @@ NAME = re.compile(r"ezharness-(\d{8})-(\d{6})\.tar\.gz\.gpg")
 DAYS, WEEKS = 7, 4
 MIN_PASSWORD = 12
 
-# Not worth keeping, or wrong to bring back: an old copy of the Matrix login
-# repeats old messages, and what it sends can't be read. The memory is saved
-# on its own, since a copy of a database in use may be broken.
-SKIP = ("backup", "cache", "scratch", "session-locks", "memory-models", "memory.sqlite3", "memory.sqlite3-wal", "memory.sqlite3-shm",
+# What the agent is and knows. Everything else is the user's own work, which has
+# its own home, or can be made again: scratch files, downloads, the plugins'
+# approved copies.
+FOLDERS = ("commands", "connectors", "plugin-data", "plugins", "projects", "sessions", "skills")
+# An old copy of the Matrix login repeats old messages, and what it sends can't
+# be read. The memory is saved on its own, since a copy of a database in use may
+# be broken. The browser's logins and the phone's connection open other things.
+SKIP = ("plugin-data/browser", "plugin-data/phone", "memory.sqlite3", "memory.sqlite3-wal", "memory.sqlite3-shm",
         "connectors/matrix/store", "connectors/matrix/store.old", "connectors/matrix/session.json", "connectors/matrix/inbox")
-# In the workspace and the agent's scratchpads: what a project's own tools can make again.
-REMADE = ("node_modules", ".venv", "__pycache__")
+ARCHIVES = (".tgz", ".gz", ".zip")
 
 
 class Problem(Exception):
@@ -115,12 +118,19 @@ def ezharness(home, *args):
 
 def wanted(path):
     """Is this path in ezharness's home something to keep?"""
-    if str(path) in SKIP or path.name.endswith(".lock"):
+    top = path.parts[0]
+    # ezharness's own locks. One in a plugin is part of what the user approved:
+    # without it, the plugin is off.
+    if str(path) in SKIP or path.name.endswith(".lock") and top not in ("commands", "plugins", "skills"):
         return False
-    if path.parts[0] == "workspace" or path.parts[0] == "projects" and path.parts[2:3] == ("scratch",):
-        full = EZHARNESS / path
-        return path.name not in REMADE and not (full.is_dir() and (full / "CACHEDIR.TAG").exists())
-    return path.name != "lock" or path.parts[0] != "connectors"
+    if len(path.parts) == 1 and not (EZHARNESS / path).is_dir():
+        return path.suffix not in ARCHIVES
+    # The bot needs its folder to start, so that one is there, but empty.
+    if top == "workspace":
+        return len(path.parts) == 1
+    if top not in FOLDERS or top == "projects" and path.parts[2:3] == ("scratch",):
+        return False
+    return path.name != "lock" or top != "connectors"
 
 
 def pack(file):
@@ -188,7 +198,8 @@ def make(settings):
             ezharness(EZHARNESS, "memory", "backup", work / "memory.sqlite3")
         pack(work / "files.tar.gz")
         (work / "about.json").write_text(json.dumps({"format": 1, "time": int(time.time()), "ezharness": str(EZHARNESS)}))
-        with tarfile.open(plain, "w") as tar:
+        # The memory is most of it, and packs to about half.
+        with tarfile.open(plain, "w:gz", compresslevel=6) as tar:
             for name in ("about.json", "memory.sqlite3", "files.tar.gz"):
                 if (work / name).exists():
                     tar.add(work / name, name)
