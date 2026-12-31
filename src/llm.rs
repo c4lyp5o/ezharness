@@ -141,6 +141,14 @@ impl Turn {
     /// request; if it calls one anyway, the tool says that nobody is there.
     fn specs(&self, depth: u8) -> Value {
         let mut specs = tools::specs(&self.cfg, depth, &self.plugins);
+        if let Some(list) = specs.as_array_mut() {
+            let host = tools::host_enabled(&self.ctl,self.interactive,depth);
+            list.retain(|t| match t["function"]["name"].as_str() {
+                Some("host_status") => host,
+                Some("host_admin") => host && self.ctl.mode() != crate::config::Mode::Plan,
+                _ => true,
+            });
+        }
         if !self.interactive
             && let Some(list) = specs.as_array_mut()
         {

@@ -286,6 +286,12 @@ session. To qualify, call the program directly by name. Chains, pipes, redirecti
 expansions, command substitutions, environment prefixes, explicit paths, and common shell
 wrappers need a one-time approval whenever the shell asks. "Always" grants never apply in plan mode.
 
+### Check your Linux server
+
+Ask for a health report in the terminal, local browser or verified private Matrix chat.
+You can [approve service and container changes](docs/auto-mode.md#check-your-linux-server)
+once or for the current session.
+
 ### Give the agent full access
 
 Full access turns off the sandbox, approvals, the safety check and the workspace limits. The

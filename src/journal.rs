@@ -148,7 +148,7 @@ pub fn recover(rt: &Runtime, u: &Unfinished, msgs: &mut Vec<Value>) -> Option<Va
         "cut off: ezharness stopped while this ran. It may have done all, some or none of its work, so look at what's there before you run it again"
     };
     msgs.push(json!({"role": "tool", "tool_call_id": id, "content": format!("({known}.)")}));
-    (!waited && matches!(name.as_str(), "shell" | "plugin")).then(|| json!({"name": name, "args": args}))
+    (!waited && matches!(name.as_str(), "shell" | "plugin" | "host_admin")).then(|| json!({"name": name, "args": args}))
 }
 
 /// What the agent has to know when the user writes again.

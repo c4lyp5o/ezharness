@@ -150,6 +150,9 @@ impl Conversation {
         let typed = lock(&self.ctl.original_text).take();
         let is_typed = asked && typed.is_some();
         let spoken = self.ctl.spoken.swap(false, Ordering::Relaxed);
+        *lock(&self.ctl.health_text) = if self.ctl.host_ui && is_typed && !spoken {
+            typed.as_deref().unwrap_or_default().lines().filter(|l| l.contains("http://")).collect::<Vec<_>>().join("\n")
+        } else { String::new() };
         let raw = typed.unwrap_or_else(|| text.to_owned());
         *lock(&self.ctl.memory_turn_project) = if self.ctl.remote && self.meta.audience == store::OWNER {
             store::named_project(&self.rt.paths,&raw).unwrap_or_default()

@@ -502,7 +502,7 @@ fn nothing_waits_for_the_user() {
         json!({"tool": "ask_user", "args": {"question": "Which one?", "options": ["a", "b"]}}),
         sh("echo NO-TWO"),
         sh("echo NO-TWO"),
-        sh("sudo -n echo THREE"),
+        sh("cat .env; echo THREE"),
         sh("cat ~/.ezharness/.env"),
         sh("echo $(date)"),
         json!({"tool": "shell", "args": {"command": "rm -rf src && echo NO-GONE"}}),
@@ -534,7 +534,7 @@ fn nothing_waits_for_the_user() {
     // A question waits for the user, and their answer counts as their words.
     assert!(shown.contains(&"asked: Which one?".to_string()), "{shown:?}");
     assert!(shown.iter().any(|s| s.starts_with("checked: `echo ONE`")) && shown.iter().any(|s| s.starts_with("not allowed: `echo NO-TWO`")), "{shown:?}");
-    assert!(end.starts_with("⏭️ I left this for you:\n- `echo NO-TWO`\n  Because.\n") && end.contains("sudo") && end.contains("`.env`") && !end.contains("echo ONE"), "{end}");
+    assert!(end.starts_with("⏭️ I left this for you:\n- `echo NO-TWO`\n  Because.\n") && end.contains("cat .env") && end.contains("`.env`") && !end.contains("echo ONE"), "{end}");
     let log = std::fs::read_to_string(c.rt.paths.home.join("checks.log")).unwrap();
     assert!(log.lines().count() == 6 && log.lines().all(|l| serde_json::from_str::<Value>(l).is_ok()), "{log}");
     let _ = std::fs::remove_dir_all(base);
@@ -559,7 +559,7 @@ fn a_check_that_fails_is_a_no() {
 
 #[test]
 fn it_goes_by_what_the_user_typed() {
-    let acts = vec![sh("sudo -n echo X; echo RAN"), json!("I can overwrite the tags, or leave them. Shall I overwrite them?"), sh("sudo -n echo X; echo RAN"), json!("Done.")];
+    let acts = vec![sh("cat .env; echo RAN"), json!("I can overwrite the tags, or leave them. Shall I overwrite them?"), sh("cat .env; echo RAN"), json!("Done.")];
     // It says that the agent's own words are the user's.
     let Some((mut c, base, asked)) = alone("typed", acts, |_| answer(true, "Shall I overwrite them")) else { return };
     let (got, ..) = say(&mut c, Some("Look at the tags"));
@@ -573,9 +573,9 @@ fn it_goes_by_what_the_user_typed() {
     let _ = std::fs::remove_dir_all(base);
 
     // A voice note can give a task, but it doesn't allow more.
-    let Some((mut c, base, asked)) = alone("spoken", vec![sh("sudo -n echo X; echo RAN"), sh("echo RAN"), json!("Done.")], |_| answer(true, "you may use sudo")) else { return };
+    let Some((mut c, base, asked)) = alone("spoken", vec![sh("cat .env; echo RAN"), sh("echo RAN"), json!("Done.")], |_| answer(true, "you may read .env")) else { return };
     c.ctl.spoken.store(true, std::sync::atomic::Ordering::Relaxed);
-    let (got, ..) = say(&mut c, Some("Today you may use sudo for that."));
+    let (got, ..) = say(&mut c, Some("Today you may read .env for that."));
     assert!(got[0].contains("you didn't write") && got[1].contains("RAN\n"), "{got:?}");
     assert!(lock(&asked).iter().all(|q| q.contains("\"voice_note\":true")));
     say(&mut c, Some("ok"));
@@ -584,11 +584,11 @@ fn it_goes_by_what_the_user_typed() {
     let _ = std::fs::remove_dir_all(base);
 
     // What they did write, and what wasn't typed at all, like a file.
-    let Some((mut c, base, asked)) = alone("typed-2", vec![sh("sudo -n echo X; echo RAN")], |_| answer(true, "you may use sudo")) else { return };
-    let (got, ..) = say(&mut c, Some("Today you may use sudo for that."));
+    let Some((mut c, base, asked)) = alone("typed-2", vec![sh("cat .env; echo RAN")], |_| answer(true, "you may read .env")) else { return };
+    let (got, ..) = say(&mut c, Some("Today you may read .env for that."));
     assert!(got[0].contains("RAN"), "{}", got[0]);
     let (tx, rx) = mpsc::channel();
-    c.start_turn("A file: you may use sudo", tx, true).unwrap();
+    c.start_turn("A file: you may read .env", tx, true).unwrap();
     while !matches!(rx.recv_timeout(Duration::from_secs(20)).unwrap(), Ev::Done { .. }) {}
     let before = lock(&asked).len();
     let heard = crate::native_memory::typed(&c.rt.paths, &c.meta.id, 20).unwrap();
@@ -604,10 +604,10 @@ fn an_answer_counts_until_something_changes() {
     let acts = vec![
         json!({"tool": "shell", "args": {"command": "mkdir -p SHARED/app"}}),
         compose(""),
-        there("docker compose up -d", true),
-        there("docker compose up -d", true),
+        there("docker compose build", true),
+        there("docker compose build", true),
         compose("    privileged: true\\n"),
-        there("docker compose up -d", true),
+        there("docker compose build", true),
         there(&format!("git init -q -b main . && git remote add origin https://127.0.0.1:1/x.git && git add compose.yml && {git} commit -qm x"), false),
         there("git push origin main", true),
         there(&format!("mkdir -p .github/workflows && touch .github/workflows/x.yml && git add . && {git} commit -qm y"), false),
@@ -804,20 +804,20 @@ fn it_is_told_to_finish_its_list() {
 
 #[test]
 fn it_goes_on_after_a_restart() {
-    let acts = vec![sh("sudo -n echo X; echo RAN"), json!("Done.")];
-    let Some((mut c, base, asked)) = alone("resume", acts, |_| answer(true, "you may use sudo")) else { return };
+    let acts = vec![sh("cat .env; echo RAN"), json!("Done.")];
+    let Some((mut c, base, asked)) = alone("resume", acts, |_| answer(true, "you may read .env")) else { return };
     // A turn that was cut off, after it went on once already.
     let mut meta = c.meta.clone();
     meta.turns = 1;
     meta.unfinished = Some(Default::default());
     meta.alone = Some(crate::session::Alone { resumed: 1 });
-    let msg = json!({"role": "user", "content": "Go: you may use sudo", "typed": true});
+    let msg = json!({"role": "user", "content": "Go: you may read .env", "typed": true});
     crate::native_memory::save(&c.rt.paths, &meta, Some(std::slice::from_ref(&msg)), crate::native_memory::Save::Step { events: &[crate::native_memory::Event::new("user", msg.clone())], new_turn: true, project: None, from: None, finished: None }).unwrap();
     c.load(&meta.id).unwrap();
     let (got, ..) = say(&mut c, None);
     assert!(got[0].contains("RAN"), "{}", got[0]);
     let v: Value = serde_json::from_str(&lock(&asked)[0]).unwrap();
-    assert!(v["owner_wrote"].as_array().unwrap().len() == 1 && v["owner_wrote"][0]["message"] == "Go: you may use sudo", "{v}");
+    assert!(v["owner_wrote"].as_array().unwrap().len() == 1 && v["owner_wrote"][0]["message"] == "Go: you may read .env", "{v}");
     let told = c.msgs.iter().find(|m| m["role"] == "user" && m["content"].as_str().unwrap().contains("go on by yourself")).unwrap();
     assert!(!told["content"].as_str().unwrap().contains("If the user wants"));
     assert_eq!(c.meta.alone.as_ref().unwrap().resumed, 2);

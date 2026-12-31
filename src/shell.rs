@@ -1046,6 +1046,38 @@ fn find_danger(p: &Parsed, depth: usize) -> Option<String> {
     })
 }
 
+// An inspected file may be Python or another language. Also check literal
+// program names in argument lists that the shell parser cannot interpret.
+pub fn admin_script(script: &str) -> bool {
+    admin_command(script) || script.split(|c: char| !c.is_ascii_alphanumeric() && !matches!(c, '_' | '-'))
+        .any(|w| matches!(w, "sudo" | "sudoedit" | "su" | "pkexec" | "doas" | "run0" | "systemctl" | "docker" | "docker-compose"))
+}
+
+pub fn admin_command(script: &str) -> bool {
+    fn check(script: &str, depth: usize) -> bool {
+        depth > 8 || parse(script).segments.iter().any(|seg| {
+            let words = core_words(seg);
+            let Some(first) = words.first() else { return false };
+            let args = &words[1..];
+            match prog_name(first) {
+                "sudo" | "sudoedit" | "pkexec" | "su" | "doas" | "run0" | "service" | "systemd-run" |
+                "shutdown" | "reboot" | "poweroff" | "busctl" | "dbus-send" | "gdbus" => true,
+                "systemctl" => !args.iter().find(|a| !a.starts_with('-')).is_some_and(|a|
+                    matches!(a.as_str(), "status" | "is-active" | "is-enabled" | "is-failed" | "list-units" | "list-timers")),
+                "docker" | "docker-compose" => {
+                    let args = if args.first().is_some_and(|s| matches!(s.as_str(), "compose" | "container" | "image")) {
+                        &args[1..]
+                    } else { args };
+                    !matches!(args.first().map(String::as_str), Some("--version" | "-v" | "ps" | "ls" | "stats" |
+                        "logs" | "inspect" | "images" | "version" | "info" | "top" | "port" | "build"))
+                }
+                _ => handed_over(words).is_some_and(|inner| check(&inner, depth+1)),
+            }
+        })
+    }
+    check(script, 0)
+}
+
 pub fn assess(script: &str) -> Assessment {
     assess_in(crate::os::shell_name(), script)
 }

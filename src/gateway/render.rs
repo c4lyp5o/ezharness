@@ -504,7 +504,11 @@ pub fn approval(title: &str, body: &str, reason: &str, diff: &[DiffLine], always
     if !reason.trim().is_empty() {
         s.push_str(&format!("▲ {}{BR}", escape(reason.trim())));
     }
-    s.push_str("Reply **y** to allow or **n** to decline, or tell me what to do instead.");
+    if title == crate::tools::ADMIN {
+        s.push_str("Type **y** to allow once or **n** to decline.");
+    } else {
+        s.push_str("Reply **y** to allow or **n** to decline, or tell me what to do instead.");
+    }
     if let Some(t) = turn {
         s.push_str(&format!("{BR}⏩ **s** = {}.", escape(t)));
     }
@@ -602,7 +606,7 @@ pub const COMMANDS: &[(&str, &str)] = &[
     ("status", "what I'm doing now, the mode, the model and the context"),
     ("new", "start a fresh session in this room"),
     ("mode", "show or switch the mode: auto, ask or plan"),
-    ("permissions", "full access, in your verified private chat: `!permissions full`, or `off`. `!yolo` turns it on right away"),
+    ("permissions", "admin approvals and full access in your verified private chat: `!permissions full`, or `off`. `!yolo` turns it on right away"),
     ("model", "show or switch the model"),
     ("effort", "show or switch how hard the model thinks: minimal, low, medium, high, xhigh, max or off"),
     ("todo", "my task list, and how far I am"),

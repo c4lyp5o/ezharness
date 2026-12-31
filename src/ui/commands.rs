@@ -16,7 +16,7 @@ pub const COMMANDS: &[(&str, &str)] = &[
     ("/resume", "pick up a past session"),
     ("/sessions", "list past sessions in this workspace"),
     ("/mode", "auto · ask · plan (shift+tab cycles)"),
-    ("/permissions", "full access: no sandbox, approvals or limits · full · off"),
+    ("/permissions", "admin approvals and full access · full · off"),
     ("/yolo", "full access right away: the same as /permissions full yes · off"),
     ("/model", "switch model (lists the endpoint's models)"),
     ("/effort", "reasoning effort: minimal · low · medium · high · xhigh · max · off"),

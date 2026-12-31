@@ -476,6 +476,7 @@ done
         let session = active.conv.meta.id.clone();
         active.view = Some(TurnView::new(false));
         active.waiting = Some(Waiting::Approval {
+            admin: false,
             reply,
             always: false,
             turn: false,

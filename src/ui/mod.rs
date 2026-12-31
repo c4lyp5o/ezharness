@@ -151,7 +151,7 @@ impl App {
         let show_thinking = rt.settings.show_thinking;
         let git_branch = crate::git::branch(&rt);
         let mut app = App {
-            conv: Conversation::new(cfg, rt, mode),
+            conv: { let mut c = Conversation::new(cfg, rt, mode); c.ctl.host_ui = true; c },
             tx,
             rx,
             bg_tx,

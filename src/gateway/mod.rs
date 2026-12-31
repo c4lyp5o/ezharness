@@ -366,7 +366,7 @@ impl TurnView {
 
 enum Waiting {
     /// `req` posted it, and `msg` is the message it became.
-    Approval { reply: Sender<Decision>, always: bool, turn: bool, req: u64, msg: Option<String> },
+    Approval { admin: bool, reply: Sender<Decision>, always: bool, turn: bool, req: u64, msg: Option<String> },
     Question { reply: Sender<Option<String>>, options: Vec<String> },
 }
 
@@ -827,6 +827,7 @@ impl Gateway {
         if self.active.as_deref() == Some(chat) {
             if current.is_some() && let Some(c) = self.chats.get_mut(chat) {
                 self.dropped_private.insert(chat.into());
+                c.conv.ctl.revoke_admin();
                 c.waiting = None;
                 lock(&c.conv.ctl.inbox).clear();
                 c.conv.ctl.cancel.store(true, Ordering::SeqCst);
@@ -852,6 +853,7 @@ impl Gateway {
         let cfg = AiConfig { channel: Some(self.network.clone()), sends_files: self.files && !self.out.messages_only(chat), reminds: self.scheduler.on(), ..self.cfg.clone() };
         let mut conv = Conversation::new(cfg, self.rt.clone(), self.mode);
         conv.ctl.remote = true;
+        conv.ctl.host_ui = self.native_matrix && private;
         if private {
             *lock(&conv.ctl.memory_project) = memory::select_project(&self.rt.paths,&route,None).ok().flatten().map(|v|v.0);
         } else {
@@ -1048,7 +1050,7 @@ impl Gateway {
                 let text = render::approval(&a.title, &a.body, &a.reason, &a.diff, a.always.as_deref(), a.turn.as_deref());
                 let req = self.out.say(chat, &text, false);
                 self.out.waiting_for.insert(req, (chat.to_string(), Purpose::Approval));
-                c.waiting = Some(Waiting::Approval { reply: a.reply, always: a.always.is_some(), turn: a.turn.is_some(), req, msg: None });
+                c.waiting = Some(Waiting::Approval { admin: a.title == crate::tools::ADMIN, reply: a.reply, always: a.always.is_some(), turn: a.turn.is_some(), req, msg: None });
             }
             Ev::Question(q) => {
                 self.out.typing(chat, false);
@@ -1194,6 +1196,13 @@ impl Gateway {
     /// The user's reply to a pending approval or question.
     fn answer(&mut self, chat: &str, text: &str, msg: Option<&str>) {
         let Some(c) = self.chats.get_mut(chat) else { return };
+        if let Some(Waiting::Approval { admin: true, always, .. }) = &c.waiting {
+            let typed = msg.and_then(|id| self.origins.get(id)).is_some_and(|(_,_,raw,voice)| !voice && raw.trim() == text);
+            if !typed || !matches!(text.to_ascii_lowercase().as_str(), "y" | "n" | "yes" | "no") && !(*always && text.eq_ignore_ascii_case("a")) {
+                self.out.say(chat, "Type y or n, or a only if offered.", true);
+                return;
+            }
+        }
         match c.waiting.take() {
             Some(Waiting::Approval { reply, always, turn, .. }) => {
                 let d = match render::parse_approval(text, always, turn) {
@@ -2421,6 +2430,25 @@ done
         let notes = gw.take_files(&[proto::File { path: "/etc/hostname".into(), name: "x.txt".into(), mime: String::new() }]);
         assert!(notes.len() == 1 && notes[0].contains("x.txt") && notes[0].contains("couldn't"), "{notes:?}");
         let _ = std::fs::remove_dir_all(base);
+    }
+
+    #[test]
+    fn admin_needs_typed_input() {
+        let (rt, _, base) = crate::tools::tests::test_rt("gateway-admin");
+        let (mut gw, _rx) = gateway(rt, &base.join("connector"));
+        gw.ensure_chat("!a");
+        let (reply, answer) = mpsc::channel();
+        gw.chats.get_mut("!a").unwrap().waiting = Some(Waiting::Approval {
+            reply, admin: true, always: true, turn: false, req: 1, msg: None,
+        });
+        gw.answer("!a", "y", None);
+        for (id, text, voice) in [("one","a",true),("two","s",false),("three","a",false)] {
+            assert!(answer.try_recv().is_err());
+            gw.origins.insert(id.into(), ("owner".into(), id.into(), text.into(), voice));
+            gw.answer("!a",text,Some(id));
+        }
+        assert_eq!(answer.try_recv().unwrap(), Decision::Always);
+        std::fs::remove_dir_all(base).unwrap();
     }
 
     #[test]
