@@ -122,7 +122,16 @@ fn excerpt(line: &str) -> Option<String> {
     (safe(line) && ERROR.is_match(line)).then(|| line.to_owned())
 }
 
-pub(super) fn excerpts(lines: impl Iterator<Item = String>) -> Vec<String> {
+#[derive(Default)]
+pub(super) struct Found {
+    pub excerpts: Vec<String>,
+    /// How many lines there were.
+    pub read: usize,
+    /// How many of them look like a problem, but aren't shown.
+    pub withheld: usize,
+}
+
+pub(super) fn excerpts(lines: impl Iterator<Item = String>) -> Found {
     // Both sources arrive newest first. Inspect boundaries before returning
     // anything, including when the oldest record begins inside a PEM block.
     let lines: Vec<_> = lines.take(500).collect();
@@ -152,5 +161,10 @@ pub(super) fn excerpts(lines: impl Iterator<Item = String>) -> Vec<String> {
             output.push(text);
         }
     }
-    output
+    let problems = lines.iter().filter(|l| ERROR.is_match(l)).count();
+    Found {
+        read: lines.len(),
+        withheld: problems.saturating_sub(output.len()),
+        excerpts: output,
+    }
 }

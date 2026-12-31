@@ -11,6 +11,9 @@ and versions follow [Semantic Versioning](https://semver.org/).
 - Filter credential patterns, encoded values and multiline keys from Linux log excerpts. Keep only diagnostic fields from structured logs.
 
 - Check Linux host health in normal access. Approve service and container controls once or for the session, even in Auto mode.
+- A log report says how many possible errors it held back, with a command to read the whole log yourself.
+- `sudo` and commands that change services or containers, such as `docker compose up`, need your approval each time,
+  also in auto mode. `ezharness -p` runs them only with `--yes`.
 
 ## [1.1.0] - 2026-12-29
 

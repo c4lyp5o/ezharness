@@ -17,9 +17,11 @@ Leave command tools enabled. You can keep outside commands turned off.
    It skips non-ASCII messages and may hide useful errors. Remaining excerpts can reach your model
    and conversation history. Filtering can still miss private information.
 3. Request a repair. For example, ask to restart `my-app.service`. Type **y** to approve once,
-   **n** to decline or **a** to allow starts, stops and restarts of all supported services
+   **n** to decline or **a** to allow starts, stops and restarts of services
    and containers in this session. The browser shows buttons for the same choices.
-   A restart can interrupt traffic. Starting a service runs its configured code.
+   A restart can interrupt traffic. Starting a service runs its configured code outside the sandbox.
+   If that code is in a folder the bot can change, it asks every time and doesn't offer **a**.
+   It can't see files that the code itself loads from elsewhere.
 4. Check your grant with `!status` and revoke it with `!permissions off`. Use `/status` and
    `/permissions off` in the terminal or **Revoke admin** in the browser.
 
@@ -27,10 +29,17 @@ Session approval ends on a new or resumed session, restart or switch to full acc
 Plan mode blocks changes. The host tools use your Linux account's existing access.
 If access is denied, check the operation yourself locally. Keep sudo passwords out of chat and `.env`.
 
-The grant covers only the built-in controls. Recognized privileged shell commands require
-individual approval even in auto mode. Existing shell restrictions still apply.
-Full access skips these prompts. Host tools are unavailable in print mode, shared rooms,
+The grant covers only the built-in controls. Recognized privileged shell commands, such as `sudo`,
+`systemctl restart` or `docker compose up`, need individual approval even in auto mode. That works
+wherever you can answer. With `ezharness -p`, add `--yes` to approve them up front. Scheduled jobs can't run them.
+Existing shell restrictions still apply. Full access skips these prompts.
+The host tools themselves are unavailable on Windows and in print mode, shared rooms,
 remote browser sessions, delegated tasks and scheduled jobs.
+
+A log report says how many lines it read and how many possible errors it held back.
+If it held some back, the bot gives you a command that shows the whole log, such as
+`journalctl -u my-app.service --since -30min`. Run it yourself in a terminal, so that what was held back
+doesn't reach your model.
 
 ## Modes
 
@@ -84,7 +93,8 @@ Outside the sandbox, a command has to be plain enough for the check to read: no 
 for, or a step your task needs, and does it do only that? ezharness runs the script only if it's
 still exactly what the check read. Python runs with `-I`, so files next to the script aren't loaded.
 
-A script that names ezharness's own files is refused. One that uses `sudo` needs individual approval. One that uses keys and passwords
+A script that names ezharness's own files is refused. One that names `sudo`, `systemctl` or Docker, even in a
+comment, needs your individual approval after the check has read it. One that uses keys and passwords
 still needs your words. So does a bigger file, or one that isn't plain text. When the bot asks
 you instead, you see the script under the command.
 

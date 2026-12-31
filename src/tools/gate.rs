@@ -55,12 +55,7 @@ pub(super) fn gate(ctx: &ToolCtx, action: Action) -> Result<(), String> {
                 .map(|p| (format!("outside:{p}"), format!("all plain `{p}` commands until I'm done")));
             let deed = Deed::outside(ctx, command, place, a.danger.as_deref());
             let scripts = deed.scripts();
-            // The checker can flag admin access before it can return a pinned script.
-            let privileged = shell::admin_command(command);
-            if deed.caution() == Some("it uses admin rights") && scripts.is_empty() && !privileged {
-                return Err("Request the individual admin command directly so the owner can review it.".into());
-            }
-            let admin = privileged || scripts.iter().any(|(_, text)| shell::admin_script(text));
+            let admin = shell::admin_command(command) || deed.is_admin() || scripts.iter().any(|(_, text)| shell::admin_script(text));
             if !admin && turn.as_ref().is_some_and(|(key, _)| ctx.ctl.granted(key)) {
                 return Ok(());
             }
@@ -70,9 +65,15 @@ pub(super) fn gate(ctx: &ToolCtx, action: Action) -> Result<(), String> {
             }
             let mut body = body;
             for (file, text) in &scripts {
-                body.push_str(&format!("\n\n{}:\n{}", file.display(), crate::session::clip(text, 3_000)));
+                body.push_str(&format!("\n\n{}:\n{}", file.display(), text.trim_end()));
             }
             if admin {
+                let deed = deed.before_the_owner();
+                // A prompt can't always show all of a script, so the check reads it first.
+                if !scripts.is_empty() && mode != Mode::Plan && ctx.ctl.unattended() && !ctx.ctl.full_access() && !ctx.cfg.scheduled_research {
+                    journal::asking(ctx, true);
+                    checker::decide(ctx, &deed)?;
+                }
                 ask(ctx, deed, Prompt::Admin, body, format!("Outside the sandbox. {why}"), vec![], None, None)?;
             } else {
                 ask(ctx, deed, "Run this outside the sandbox?", body, why, vec![], None, turn)?;
@@ -158,6 +159,8 @@ impl<'a> From<&'a str> for Prompt<'a> {
 }
 
 /// In auto mode the safety checker can answer ordinary prompts for the owner.
+/// An admin prompt always goes to whoever answers approvals here: the person at
+/// the terminal, browser or chat, or `--yes`.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn ask<'a>(ctx: &ToolCtx, deed: Deed, prompt: impl Into<Prompt<'a>>, body: String, reason: String, diff: Vec<DiffLine>, always: Option<(String, String)>, turn: Option<(String, String)>) -> Result<(), String> {
     if ctx.cfg.scheduled_research {
@@ -172,9 +175,10 @@ pub(crate) fn ask<'a>(ctx: &ToolCtx, deed: Deed, prompt: impl Into<Prompt<'a>>, 
         Prompt::Ordinary(title) => (title, false),
     };
     let epoch = || ctx.ctl.admin_epoch.load(std::sync::atomic::Ordering::SeqCst);
-    let before = epoch();
-    if admin && (!host_enabled(ctx.ctl, ctx.interactive, ctx.depth) || ctx.ctl.mode() == Mode::Plan) {
-        return Err("Admin access needs an interactive owner session outside plan mode.".into());
+    let audience = || lock(&ctx.ctl.audience).clone();
+    let (before, readers) = (epoch(), audience());
+    if admin && ctx.ctl.mode() == Mode::Plan {
+        return Err("refused: plan mode is read-only, and this needs admin approval. Put it in your plan, and show it with exit_plan when it's ready.".into());
     }
     if !admin && ctx.ctl.unattended() {
         // Until there's an answer, it didn't run.
@@ -197,7 +201,8 @@ pub(crate) fn ask<'a>(ctx: &ToolCtx, deed: Deed, prompt: impl Into<Prompt<'a>>, 
             Err(_) => return Err("not run: cancelled".into()),
         }
     };
-    if admin && (ctx.ctl.cancelled() || epoch() != before || !ctx.ctl.for_owner() || ctx.ctl.mode() == Mode::Plan
+    // A no is a no, whatever has changed since.
+    if admin && !matches!(decision, Decision::No(_)) && (ctx.ctl.cancelled() || epoch() != before || audience() != readers || ctx.ctl.mode() == Mode::Plan
         || matches!(decision, Decision::Turn) || (matches!(decision, Decision::Always) && key.is_none())) {
         return Err("Invalid or expired admin approval".into());
     }

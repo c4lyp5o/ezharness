@@ -1050,32 +1050,91 @@ fn find_danger(p: &Parsed, depth: usize) -> Option<String> {
 // program names in argument lists that the shell parser cannot interpret.
 pub fn admin_script(script: &str) -> bool {
     admin_command(script) || script.split(|c: char| !c.is_ascii_alphanumeric() && !matches!(c, '_' | '-'))
-        .any(|w| matches!(w, "sudo" | "sudoedit" | "su" | "pkexec" | "doas" | "run0" | "systemctl" | "docker" | "docker-compose"))
+        .any(|w| matches!(w, "sudo" | "sudoedit" | "su" | "pkexec" | "doas" | "run0" | "systemctl" | "loginctl" | "machinectl"
+            | "docker" | "docker-compose" | "podman" | "podman-compose" | "nerdctl"))
 }
 
 pub fn admin_command(script: &str) -> bool {
     fn check(script: &str, depth: usize) -> bool {
-        depth > 8 || parse(script).segments.iter().any(|seg| {
-            let words = core_words(seg);
-            let Some(first) = words.first() else { return false };
-            let args = &words[1..];
-            match prog_name(first) {
-                "sudo" | "sudoedit" | "pkexec" | "su" | "doas" | "run0" | "service" | "systemd-run" |
-                "shutdown" | "reboot" | "poweroff" | "busctl" | "dbus-send" | "gdbus" => true,
-                "systemctl" => !args.iter().find(|a| !a.starts_with('-')).is_some_and(|a|
-                    matches!(a.as_str(), "status" | "is-active" | "is-enabled" | "is-failed" | "list-units" | "list-timers")),
-                "docker" | "docker-compose" => {
-                    let args = if args.first().is_some_and(|s| matches!(s.as_str(), "compose" | "container" | "image")) {
-                        &args[1..]
-                    } else { args };
-                    !matches!(args.first().map(String::as_str), Some("--version" | "-v" | "ps" | "ls" | "stats" |
-                        "logs" | "inspect" | "images" | "version" | "info" | "top" | "port" | "build"))
-                }
-                _ => handed_over(words).is_some_and(|inner| check(&inner, depth+1)),
-            }
-        })
+        depth > 8 || parse(script).segments.iter().any(|seg| admin(seg, depth))
+    }
+    fn admin(seg: &[String], depth: usize) -> bool {
+        let words = core_words(seg);
+        let Some(first) = words.first() else { return false };
+        let args = &words[1..];
+        match prog_name(first) {
+            "sudo" | "sudoedit" | "pkexec" | "su" | "doas" | "run0" | "service" | "rc-service" | "launchctl" | "systemd-run" |
+            "shutdown" | "reboot" | "poweroff" | "halt" | "init" | "telinit" | "busctl" | "dbus-send" | "gdbus" => true,
+            "systemctl" | "loginctl" | "machinectl" => changes_services(args),
+            "docker" | "podman" | "nerdctl" => changes_containers(args),
+            "docker-compose" | "podman-compose" => changes_compose(args),
+            "find" => args.iter().enumerate().any(|(i, a)| matches!(a.as_str(), "-exec" | "-execdir" | "-ok" | "-okdir") && admin(&args[i + 1..], depth)),
+            _ => handed_over(words).is_some_and(|inner| check(&inner, depth+1)),
+        }
     }
     check(script, 0)
+}
+
+/// The first word that isn't an option or its value, and what follows. An
+/// option that isn't known is an error: the next word may be its value.
+fn verb<'a>(args: &'a [String], valued: &[&str], plain: &[&str]) -> Result<Option<(&'a str, &'a [String])>, ()> {
+    let mut i = 0;
+    while let Some(a) = args.get(i).map(String::as_str) {
+        if !a.starts_with('-') {
+            return Ok(Some((a, &args[i + 1..])));
+        }
+        let attached = match a.split_once('=') {
+            Some((name, _)) if a.starts_with("--") => valued.contains(&name),
+            _ => !a.starts_with("--") && valued.iter().any(|v| v.len() == 2 && a.len() > 2 && a.starts_with(v)),
+        };
+        if valued.contains(&a) {
+            i += 1;
+        } else if !attached && !plain.contains(&a) {
+            return Err(());
+        }
+        i += 1;
+    }
+    Ok(None)
+}
+
+fn changes_services(args: &[String]) -> bool {
+    const VALUED: &[&str] = &["-p", "--property", "-P", "-t", "--type", "--state", "-n", "--lines", "-o", "--output", "-H", "--host", "-M", "--machine", "--timestamp"];
+    const PLAIN: &[&str] = &["--user", "--system", "--no-pager", "-l", "--full", "-q", "--quiet", "-a", "--all", "--failed", "--plain", "--no-legend", "--value", "-r", "--recursive", "--version", "-h", "--help"];
+    match verb(args, VALUED, PLAIN) {
+        // On its own, it lists.
+        Ok(None) => false,
+        Ok(Some((v, _))) => !matches!(v, "status" | "show" | "cat" | "help" | "is-active" | "is-enabled" | "is-failed" | "is-system-running" | "get-default" | "list")
+            && !["list-", "show-", "user-status", "session-status", "seat-status"].iter().any(|p| v.starts_with(p)),
+        Err(()) => true,
+    }
+}
+
+const CONTAINER_READS: &[&str] = &["ps", "ls", "list", "stats", "logs", "inspect", "images", "version", "info", "top", "port", "build", "history", "search", "diff", "events"];
+
+fn changes_containers(args: &[String]) -> bool {
+    const VALUED: &[&str] = &["-c", "--context", "-H", "--host", "-l", "--log-level", "--config"];
+    const PLAIN: &[&str] = &["-D", "--debug", "-v", "--version", "--help"];
+    match verb(args, VALUED, PLAIN) {
+        Ok(None) => false,
+        Ok(Some(("compose", rest))) => changes_compose(rest),
+        Ok(Some((group @ ("container" | "image" | "volume" | "network" | "system"), rest))) => match verb(rest, &[], &["--help"]) {
+            Ok(None) => false,
+            Ok(Some((v, _))) => !(CONTAINER_READS.contains(&v) || group == "system" && v == "df"),
+            Err(()) => true,
+        },
+        Ok(Some((v, _))) => !CONTAINER_READS.contains(&v),
+        Err(()) => true,
+    }
+}
+
+fn changes_compose(args: &[String]) -> bool {
+    const VALUED: &[&str] = &["-f", "--file", "-p", "--project-name", "--profile", "--env-file", "--project-directory", "--parallel", "--ansi", "--progress"];
+    const PLAIN: &[&str] = &["--all-resources", "--compatibility", "--dry-run", "-v", "--version", "-h", "--help"];
+    match verb(args, VALUED, PLAIN) {
+        Ok(None) => false,
+        Ok(Some((v, _))) => v != "config" && !CONTAINER_READS.contains(&v),
+        Err(()) => true,
+    }
 }
 
 pub fn assess(script: &str) -> Assessment {
@@ -1205,6 +1264,28 @@ mod tests {
         ] {
             let a = assess(c);
             assert!(a.read_only && a.danger.is_none(), "{c} should be read-only: {a:?} {:?}", parse(c));
+        }
+    }
+
+    #[test]
+    fn changes_to_services_and_containers_need_the_owner() {
+        for cmd in [
+            // An option's value isn't what it does.
+            "systemctl -p status restart my-app.service", "systemctl --user -p status restart my-app", "systemctl -t status stop my-app",
+            "systemctl --prop status restart my-app", "systemctl restart my-app", "systemctl $X my-app", "loginctl terminate-user me",
+            "docker --context ps rm my-app", "docker -H ps stop my-app", "docker compose -f ps down", "docker compose --unknown ps up",
+            "docker compose up -d", "docker run x", "docker volume rm x", "docker system prune", "docker config rm x",
+            "podman restart my-app", "podman-compose down", "nerdctl stop my-app", "halt", "telinit 6", "xargs sudo id", "find . -exec sudo id {} +", "find . -name x -ok docker rm {} ;",
+        ] {
+            assert!(admin_command(cmd), "{cmd}");
+        }
+        for cmd in [
+            "systemctl", "systemctl --failed", "systemctl show my-app", "systemctl cat my-app", "systemctl -n 50 status my-app", "systemctl -n50 status my-app",
+            "systemctl --property=Id show my-app", "systemctl list-unit-files", "loginctl list-sessions",
+            "docker --version", "docker --context prod ps", "docker compose -f prod.yml ps", "docker compose -f prod.yml logs web", "docker compose config",
+            "docker volume ls", "docker network inspect x", "docker system df", "podman ps", "docker-compose -f a.yml ps", "echo restart", "find . -name sudo -exec echo {} +",
+        ] {
+            assert!(!admin_command(cmd), "{cmd}");
         }
     }
 

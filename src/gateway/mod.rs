@@ -1198,7 +1198,10 @@ impl Gateway {
         let Some(c) = self.chats.get_mut(chat) else { return };
         if let Some(Waiting::Approval { admin: true, always, .. }) = &c.waiting {
             let typed = msg.and_then(|id| self.origins.get(id)).is_some_and(|(_,_,raw,voice)| !voice && raw.trim() == text);
-            if !typed || !matches!(text.to_ascii_lowercase().as_str(), "y" | "n" | "yes" | "no") && !(*always && text.eq_ignore_ascii_case("a")) {
+            let said = text.to_ascii_lowercase();
+            // Declining is always safe, also with a reaction.
+            let allowed = matches!(said.as_str(), "n" | "no") || typed && (matches!(said.as_str(), "y" | "yes") || *always && said == "a");
+            if !allowed {
                 self.out.say(chat, "Type y or n, or a only if offered.", true);
                 return;
             }
@@ -2452,6 +2455,17 @@ done
             gw.answer("!a",text,Some(id));
         }
         assert_eq!(answer.try_recv().unwrap(), Decision::Always);
+
+        // A reaction can decline, but not approve.
+        let (reply, answer) = mpsc::channel();
+        gw.allow = vec!["@me:x".into()];
+        gw.chats.get_mut("!a").unwrap().waiting = Some(Waiting::Approval {
+            reply, admin: true, always: true, turn: false, req: 2, msg: Some("$ask".into()),
+        });
+        gw.on_reaction("!a", "@me:x", "$ask", "👍", true);
+        assert!(answer.try_recv().is_err());
+        gw.on_reaction("!a", "@me:x", "$ask", "❌", false);
+        assert_eq!(answer.try_recv().unwrap(), Decision::No(None));
         std::fs::remove_dir_all(base).unwrap();
     }
 

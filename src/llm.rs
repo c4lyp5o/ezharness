@@ -144,8 +144,9 @@ impl Turn {
         if let Some(list) = specs.as_array_mut() {
             let host = tools::host_enabled(&self.ctl,self.interactive,depth);
             list.retain(|t| match t["function"]["name"].as_str() {
-                Some("host_status") => host,
-                Some("host_admin") => host && self.ctl.mode() != crate::config::Mode::Plan,
+                // Also in plan mode, which refuses the change: these last for the
+                // whole turn, and it can go on to carry out the plan.
+                Some("host_status" | "host_admin") => host,
                 _ => true,
             });
         }
@@ -1899,6 +1900,22 @@ pub(crate) mod tests {
         conv.ctl.set_mode(crate::config::Mode::Plan);
         let plan = names(false);
         assert!(has(&plan, "exit_plan") && !has(&plan, "ask_user"));
+        let _ = std::fs::remove_dir_all(base);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_plan_can_be_carried_out_with_the_host_tools() {
+        let (mut conv, base) = conversation("host-specs");
+        let has = |conv: &Conversation| {
+            let (tx, _rx) = mpsc::channel();
+            conv.turn(tx, true).specs(0).as_array().unwrap().iter().any(|t| t["function"]["name"] == "host_admin")
+        };
+        assert!(!has(&conv), "only where the owner is");
+        conv.ctl.host_ui = true;
+        // The tools are listed once a turn, and exit_plan changes the mode in between.
+        conv.ctl.set_mode(crate::config::Mode::Plan);
+        assert!(has(&conv));
         let _ = std::fs::remove_dir_all(base);
     }
 
