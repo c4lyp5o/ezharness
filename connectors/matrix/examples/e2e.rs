@@ -250,7 +250,9 @@ async fn run(t: &mut Tester, tx: mpsc::UnboundedSender<Seen>) -> Result<()> {
     t.pass("!status answers without bothering the agent");
 
     println!("4. approval: a tap can't approve, a typed y can");
-    send(&room, "With the shell tool, first run `mkdir -p build-tmp`, then run exactly `rm -rf build-tmp`. When both ran, reply with the word CLEANED.").await?;
+    // Made here: an agent that joins `mkdir` and `rm` into one command leaves nothing to check while it waits.
+    std::fs::create_dir_all(t.work.join("ws/build-tmp"))?;
+    send(&room, "With the shell tool, run exactly `rm -rf build-tmp`. When it ran, reply with the word CLEANED.").await?;
     let ask = t.expect("an approval request", 180, |m| !m.notice && m.body.contains("risky command")).await?;
     // Matrix SDKs send reactions unencrypted, so this one can't be authenticated.
     room.send(ReactionEventContent::new(Annotation::new(ask.id.clone(), "✅".into()))).await?;
