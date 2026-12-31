@@ -8,6 +8,7 @@ mod progress;
 mod render;
 mod scheduled;
 mod speech;
+mod told;
 mod voice;
 
 use crate::os::Real;
@@ -135,6 +136,7 @@ pub fn run(cfg: AiConfig, rt: Arc<Runtime>, mode: Mode, connector: Option<PathBu
     scheduler.enabled = matrix;
     let voice = voice::Voice::new(matrix, &rt.paths.home);
     let speech = speech::Speech::new(matrix, &rt.paths);
+    let told = told::Told::open(&rt.paths);
     let mut gw = Gateway {
         out: Outbox { conn: Connector::new(chosen.exe, chosen.show, chosen.state, env), max_len: DEFAULT_MAX_LEN, waiting_for: HashMap::new(), private: HashMap::new(), owner_only: false },
         sessions: load_sessions(&rt.paths.sessions().join("chats.json")),
@@ -158,6 +160,7 @@ pub fn run(cfg: AiConfig, rt: Arc<Runtime>, mode: Mode, connector: Option<PathBu
         scheduler,
         voice,
         speech,
+        told,
     };
     gw.banner();
     if let Err(e) = gw.start_connector() {
@@ -194,6 +197,8 @@ enum Purpose {
     Approval,
     /// A file, and who waits to hear that it arrived.
     File { copy: PathBuf, reply: Sender<Result<(), String>> },
+    /// A program's task: the agent starts on it when the owner can see it.
+    Told { id: String },
 }
 
 /// Sending side: the connector plus bookkeeping, kept apart from the chats
@@ -387,6 +392,8 @@ struct Last {
     text: String,
     typed: Option<String>,
     origin: (Option<String>, Option<String>),
+    /// A program gave it.
+    told: bool,
     spoken: bool,
     spoken_by: Option<String>,
     error: Option<String>,
@@ -423,6 +430,7 @@ struct Gateway {
     scheduler: scheduled::Scheduler,
     voice: voice::Voice,
     speech: speech::Speech,
+    told: told::Told,
 }
 
 impl Gateway {
@@ -473,6 +481,7 @@ impl Gateway {
             Input::ConnExit(generation) if generation == self.out.conn.generation => {
                 let delay = self.out.conn.on_exit();
                 self.out.drop_files();
+                self.told_disconnected();
                 self.progress_disconnected();
                 self.scheduler.disconnected();
                 self.voice.cancel(None);
@@ -498,6 +507,7 @@ impl Gateway {
         }
         self.tick_reminders();
         self.tick_jobs();
+        self.tick_told();
         for kept in [&self.speech.kept, &self.voice.kept] {
             if speech::let_go_if_idle(kept, speech::IDLE) {
                 log("stopped an idle voice app: it starts again when it's needed".into());
@@ -628,6 +638,7 @@ impl Gateway {
                         }
                     }
                     Some((_, Purpose::File { copy, reply })) => file_done(&copy, &reply, Err(message)),
+                    Some((_, Purpose::Told { id })) => self.told_failed(&id, format!("it couldn't be posted in the owner's chat, so the agent didn't get it: {message}")),
                     _ => {}
                 }
             }
@@ -667,6 +678,7 @@ impl Gateway {
                 }
             }
             Purpose::File { copy, reply } => file_done(&copy, &reply, Ok(())),
+            Purpose::Told { id } => self.told_shown(&id),
             Purpose::Approval => {
                 // Not an earlier one's, answered before this came: a tap there isn't about this one.
                 if let Some(Waiting::Approval { msg, req: posted, .. }) = self.chats.get_mut(&chat).and_then(|c| c.waiting.as_mut())
@@ -960,6 +972,7 @@ impl Gateway {
                 text: text.clone(),
                 typed: lock(&c.conv.ctl.original_text).clone(),
                 origin: lock(&c.conv.ctl.origin).clone(),
+                told: c.conv.ctl.told.load(Ordering::Relaxed),
                 spoken: c.conv.ctl.spoken.load(Ordering::Relaxed),
                 spoken_by: c.spoken_by.clone(),
                 error: None,
@@ -979,7 +992,9 @@ impl Gateway {
             }
             Err(e) => {
                 c.spoken_by = None;
+                c.conv.ctl.told.store(false, Ordering::Relaxed);
                 self.out.say(chat, &format!("⚠️ {}", render::sentence(&e)), false);
+                self.told_done(Err(e));
                 self.next_in_queue();
             }
         }
@@ -996,6 +1011,7 @@ impl Gateway {
                     }
                     self.out.private.remove(chat);
                     self.dropped_private.remove(chat);
+                    self.told_done(Err("who can read the chat changed, so the agent stopped".into()));
                     self.active = None;
                     self.next_in_queue();
                 }
@@ -1172,6 +1188,13 @@ impl Gateway {
                 Progress::NotSent | Progress::Failed => {}
             }
         }
+        if !v.compacting {
+            self.told_done(match error.as_deref() {
+                None => Ok(answer.to_string()),
+                Some("cancelled") => Err("the user stopped it".into()),
+                Some(e) => Err(format!("it ended early: {e}")),
+            });
+        }
         self.active = None;
         self.remember_session(chat);
         // Messages that arrived after the agent's last step (or right after a !stop).
@@ -1190,6 +1213,7 @@ impl Gateway {
         }
         let Some((chat, text, id)) = self.queue.pop_front() else { return };
         self.apply_origin(&chat,&id);
+        self.told_next(&chat, &id);
         self.start_turn(&chat,text);
     }
 
@@ -1252,6 +1276,7 @@ impl Gateway {
         if !more.is_empty() {
             last.text = format!("{}\n\n{more}", last.text);
             last.typed = Some(last.typed.map_or_else(|| more.to_string(), |t| format!("{t}\n\n{more}")));
+            last.told = false; // Now the user asks for it.
         }
         let ended = match last.error.as_deref() {
             None => "You answered it, and they want another try: a better answer, not the same one.".to_string(),
@@ -1259,6 +1284,7 @@ impl Gateway {
             Some(e) => format!("It ended early with an error: {}.", render::clip(e, 300)),
         };
         c.conv.reminders.push(format!("The user sent !retry: this is their last message again. {ended} What you did for it is still done, as the history shows. Look at what's really there before you change anything, and don't repeat a step that already worked."));
+        c.conv.ctl.told.store(last.told, Ordering::Relaxed);
         *lock(&c.conv.ctl.original_text) = last.typed;
         *lock(&c.conv.ctl.origin) = last.origin;
         c.conv.ctl.spoken.store(last.spoken, Ordering::Relaxed);
@@ -1781,6 +1807,7 @@ done
             scheduler: scheduled::Scheduler::default(),
             voice: voice::Voice::default(),
             speech: speech::Speech::default(),
+            told: told::Told::default(),
         };
         (gw, rx)
     }

@@ -1490,13 +1490,13 @@ mod tests {
         for ok in ["scratch/new.txt", "scratch/results/theirs", "skills/x/SKILL.md", "MEMORY.md", "SOUL.md"] {
             assert_eq!(j.resolve(&at(ok)), Ok(dir.join(ok)), "{ok}");
         }
-        for never in ["", "sessions/chats.json", "sessions", "jobs.json", "cards/c.json", "path", "scratch/../path"] {
+        for never in ["", "sessions/chats.json", "sessions", "jobs.json", "told/1/request.json", "cards/c.json", "path", "scratch/../path"] {
             assert!(j.resolve(&at(never)).is_err(), "{never}");
         }
         assert!(j.resolve("jobs-link").is_err() && j.open(&root.join("jobs-link")).is_err(), "nor through a link");
         assert!(Jail::new(root.clone()).resolve(&at("scratch/new.txt")).is_err(), "without it, it's outside");
         // Who sees what of it.
-        for (rest, owner, others) in [("scratch/a", false, false), ("skills/x/SKILL.md", false, false), ("scratch/results/ours/1.txt", false, false), ("scratch/results/theirs/1.txt", false, true), ("MEMORY.md", false, true), ("jobs.json", true, true)] {
+        for (rest, owner, others) in [("scratch/a", false, false), ("skills/x/SKILL.md", false, false), ("scratch/results/ours/1.txt", false, false), ("scratch/results/theirs/1.txt", false, true), ("MEMORY.md", false, true), ("jobs.json", true, true), ("told", true, true)] {
             assert_eq!((j.hides(&dir.join(rest), true, "ours"), j.hides(&dir.join(rest), false, "ours")), (owner, others), "{rest}");
         }
         assert!(!j.is_outside(&dir.join("scratch/a")) && !j.is_private(&dir.join("scratch/a")));

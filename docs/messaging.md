@@ -213,6 +213,8 @@ Send `!status` again from the direct chat. You should receive the bot's status.
 - **Schedule a daily digest:** enable [web search](search.md), then send
   `!jobs add 07:00 +08:00 Find today's AI news and send me the highlights` in your encrypted direct
   chat. Use `!jobs` to see it. [How scheduled jobs work](messaging-runbook.md#scheduled-jobs)
+- **Let another program or agent send you a file, or give your bot a task:**
+  [`ezharness send` and `ezharness tell`](other-agents.md).
 - **Send voice notes, and hear the answers:** [choose apps for them](voice.md). They're off until you do.
 - **Send PDF and Office files, or ask for the news or the weather:** add the
   [plugins that come with ezharness](plugins-runbook.md#plugins-that-come-with-ezharness).

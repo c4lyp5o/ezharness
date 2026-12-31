@@ -42,7 +42,11 @@ fn health(text: &str, url: &str) -> ResultOf<Value> {
         .lines()
         .filter(|l| !l.trim_start().starts_with('>'))
         .flat_map(str::split_whitespace)
-        .any(|word| word.trim_matches(['`', '"', '\'', '<', '>']) == url);
+        .any(|word| {
+            let word = word.trim_matches(['`', '"', '\'', '<', '>', '(', ')', '*']);
+            // The end of a sentence isn't part of the address, unless it was asked for as it is.
+            word == url || word.trim_end_matches(['.', ',', ';', ':', '!', '?', '`', '"', '\'', '>', ')', '*']) == url
+        });
     if !exact
         || !regex::Regex::new(
             r"^http://(127\.0\.0\.1|localhost|\[::1\])(:[0-9]{1,5})?(/[a-zA-Z0-9_./~-]*)?$",
@@ -53,12 +57,21 @@ fn health(text: &str, url: &str) -> ResultOf<Value> {
     {
         return Err("Type an exact HTTP loopback URL in this request, without credentials, query or fragment.".into());
     }
+    // Some servers only listen on one of the two addresses that localhost has.
+    let addresses = match url.strip_prefix("http://localhost") {
+        Some(rest) => vec![format!("http://127.0.0.1{rest}"), format!("http://[::1]{rest}")],
+        None => vec![url.to_string()],
+    };
+    let client = client(None, TIME)?;
     let start = Instant::now();
-    let response = client(None, TIME)?
-        .get(url.replacen("http://localhost", "http://127.0.0.1", 1))
-        .send()
-        .map_err(|_| "Local endpoint unavailable or timed out")?;
-    Ok(json!({"status":response.status().as_u16(),"milliseconds":start.elapsed().as_millis()}))
+    for address in addresses {
+        match client.get(address).send() {
+            Ok(r) => return Ok(json!({"status":r.status().as_u16(),"milliseconds":start.elapsed().as_millis()})),
+            Err(e) if e.is_connect() => {}
+            Err(_) => break,
+        }
+    }
+    Err("Local endpoint unavailable or timed out".into())
 }
 
 fn resources() -> ResultOf<Value> {
@@ -693,6 +706,25 @@ mod tests {
         assert_eq!(status["status"], 302);
         assert!(!status.to_string().contains("private"));
         responder.join().unwrap();
+    }
+    #[test]
+    fn health_takes_the_address_out_of_a_sentence() {
+        let Ok(server) = tiny_http::Server::http("[::1]:0") else {
+            eprintln!("skipping: no IPv6 here");
+            return;
+        };
+        let port = server.server_addr().to_ip().unwrap().port();
+        let url = format!("http://localhost:{port}/health");
+        std::thread::spawn(move || {
+            for r in server.incoming_requests() {
+                let _ = r.respond(tiny_http::Response::empty(204));
+            }
+        });
+        // It only listens on the IPv6 address.
+        for said in [format!("Check {url}."), format!("Is it up ({url})?"), format!("`{url}`, please"), format!("**{url}**!")] {
+            assert_eq!(health(&said, &url).unwrap()["status"], 204, "{said}");
+        }
+        assert!(health(&format!("check {url}/more."), &url).is_err());
     }
     #[test]
     fn inventory_is_projected_before_returning_it() {

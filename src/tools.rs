@@ -1645,7 +1645,7 @@ fn exit_plan(ctx: &ToolCtx, args: &Value) -> Result<ToolResult, String> {
 }
 
 /// The most that a file for the user can have, as for files they send.
-const MAX_SENT: usize = 50 << 20;
+pub(crate) const MAX_SENT: usize = 50 << 20;
 
 /// Reminders, and daily research, for the chat that this is.
 fn remind(ctx: &ToolCtx, args: &Value) -> Result<ToolResult, String> {
@@ -1740,7 +1740,7 @@ fn send_file(ctx: &ToolCtx, args: &Value) -> Result<ToolResult, String> {
 }
 
 /// What a file is, so that a phone knows how to show or open it.
-fn mime(name: &str, data: &[u8]) -> &'static str {
+pub(crate) fn mime(name: &str, data: &[u8]) -> &'static str {
     if let Some(picture) = pictures::kind(data) {
         return picture;
     }

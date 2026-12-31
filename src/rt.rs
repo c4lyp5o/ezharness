@@ -127,6 +127,8 @@ pub struct Controls {
     pub original_text: Arc<Mutex<Option<String>>>,
     /// That was a voice note.
     pub spoken: Arc<AtomicBool>,
+    /// A program gave it (`ezharness tell`), so nothing in it is the user's word.
+    pub told: Arc<AtomicBool>,
     pub origin: Arc<Mutex<(Option<String>, Option<String>)>>,
     pub seq: Arc<AtomicUsize>,
     /// How the project's checks ended, for the agent's next turn.

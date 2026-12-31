@@ -245,7 +245,7 @@ impl Drop for Claim {
     }
 }
 
-fn lock_file(dir: &std::path::Path, id: &str) -> Result<Claim, String> {
+pub(crate) fn lock_file(dir: &std::path::Path, id: &str) -> Result<Claim, String> {
     if id.is_empty() || !id.bytes().all(|c| c.is_ascii_alphanumeric() || matches!(c, b'-' | b'_')) {
         return Err("invalid session ID".into());
     }

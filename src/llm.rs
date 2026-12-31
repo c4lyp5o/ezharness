@@ -1022,6 +1022,11 @@ impl<'a> Agent<'a> {
                                     reminder = None;
                                 }
                                 journal::record_said(&self.t.ctl, m);
+                                if self.t.ctl.host_ui && !m.spoken {
+                                    let more = crate::conv::health_lines(m.typed.as_deref().unwrap_or_default());
+                                    let mut said = lock(&self.t.ctl.health_text);
+                                    *said = format!("{said}\n{more}").trim().to_string();
+                                }
                                 passed.push(format!("{}{context}", m.text));
                             }
                             Err(why) => self.send(Ev::Warn(why)),
@@ -1807,6 +1812,22 @@ pub(crate) mod tests {
             assert_eq!(agent.tried.is_empty(), reset);
             let _ = std::fs::remove_dir_all(base);
         }
+    }
+
+    #[test]
+    fn a_typed_message_can_name_an_address_to_check() {
+        let (mut c, base) = conversation("later-address");
+        c.ctl.host_ui = true;
+        let said = |text: &str, typed: bool, spoken| crate::rt::Said { text: text.into(), typed: typed.then(|| text.into()), spoken, ..Default::default() };
+        let (url, _asked) = model(vec![json!({"tool":"read_file","args":{"path":"missing"}}), "Done.".into()]);
+        c.cfg.base_url = url;
+        let (tx, _rx) = mpsc::channel();
+        let turn = c.turn(tx, false);
+        *lock(&turn.ctl.health_text) = "http://localhost:1/".into();
+        lock(&turn.ctl.inbox).extend([said("and http://localhost:2/ too", true, false), said("http://localhost:3/", true, true), said("http://localhost:4/", false, false)]);
+        Agent::new(&turn).run(&mut vec![json!({"role":"user","content":"check it"})], 0, 20, &mut String::new()).unwrap();
+        assert_eq!(*lock(&turn.ctl.health_text), "http://localhost:1/\nand http://localhost:2/ too");
+        let _ = std::fs::remove_dir_all(base);
     }
 
     #[test]

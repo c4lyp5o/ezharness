@@ -63,6 +63,7 @@ are remembered in one SQLite file.
   reference. Learning only learns from what the user said.
 - **Gateway** (`src/gateway/`): one workspace per gateway, one chat turn at a time, and a scheduled job may run alongside it. The connector
   only accepts verified devices, and posts private things only to a chat with just the owner and the bot.
+  What a program hands in (`ezharness tell`, `src/gateway/told.rs`) is shown to the owner first, and is never their word.
 - **Plugins** (`src/plugins.rs`): approval is per hash, and the approved copy is what runs.
   `BUILT_IN` lists every folder in `plugins/`; a test checks.
 - **Connector protocol** ([docs/connectors.md](docs/connectors.md)): additions are optional,

@@ -236,7 +236,8 @@ need approval is skipped and the model is told why. `--yes` approves everything.
 | `--no-mouse` | keep native text selection (no wheel scrolling) |
 
 Other commands include `ezharness sessions` (your past sessions), `ezharness jobs`
-([reminders and jobs](docs/messaging-runbook.md#scheduled-jobs)), `ezharness web` ([browser](docs/browser.md)),
+([reminders and jobs](docs/messaging-runbook.md#scheduled-jobs)), `ezharness send` and `ezharness tell`
+([files and tasks from other programs and agents](docs/other-agents.md)), `ezharness web` ([browser](docs/browser.md)),
 `ezharness gateway` ([messaging](#messaging-matrix)), `ezharness plugins`
 ([plugins](docs/plugins.md)), `ezharness memory` ([memory](docs/native-memory.md)),
 and `ezharness voice` ([voice notes and replies](docs/voice.md)).
@@ -484,6 +485,7 @@ the terminal. It shows its progress live, and asks you in the chat before anythi
     sessions/                  chats.json (chat → conversation), conversations from older versions
     jobs.json, reminders.json  scheduled jobs and reminders
     cards/                     the gateway's progress messages
+    told/                      files and tasks from other programs, until the gateway takes them
     path                       which workspace the folder is for
 ```
 
@@ -534,6 +536,7 @@ The docs describe the version they ship with. Coming from an older one? See
 | [docs/auto-mode.md](docs/auto-mode.md) | The three modes, and the safety check that answers for you in auto mode |
 | [docs/messaging.md](docs/messaging.md) | Use ezharness from your phone over encrypted Matrix |
 | [docs/messaging-runbook.md](docs/messaging-runbook.md) | Chat commands, approvals, scheduled jobs, who it listens to |
+| [docs/other-agents.md](docs/other-agents.md) | Let a script, or another agent like Claude Code, send you a file or give your bot a task |
 | [docs/messaging-troubleshooting.md](docs/messaging-troubleshooting.md) | The phone chat doesn't work: what the log says, what to do |
 | [docs/phone.md](docs/phone.md) | Let your agent use the apps on your Android phone |
 | [docs/web-browser.md](docs/web-browser.md) | Let your agent use web pages in a browser of its own |

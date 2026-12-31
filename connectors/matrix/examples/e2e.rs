@@ -635,6 +635,18 @@ async fn run_progress(t: &mut Tester, alice: &Client, room: &Room) -> Result<()>
     t.expect("the first model reply", 60, |m| m.encrypted && !m.notice && m.body == "hello").await?;
     t.pass("the verified owner can check status and get a model reply");
 
+    let app = t.work.join("app.txt");
+    std::fs::write(&app, "THE-BUILD\n")?;
+    let sent = terminal(t, "ws", &["send", &app.display().to_string(), "The new build"], "")?;
+    anyhow::ensure!(sent.contains("app.txt is in the owner's private chat now"), "{sent}");
+    t.expect("the note", 60, |m| m.encrypted && m.body.contains("The new build")).await?;
+    t.expect("the file", 60, |m| m.body == "ENCRYPTED FILE app.txt: THE-BUILD\n").await?;
+    let answer = terminal(t, "ws", &["tell", "--wait", "-"], "Reply with hello.\n")?;
+    anyhow::ensure!(answer.trim() == "hello", "{answer}");
+    t.expect("the program's task", 60, |m| m.encrypted && m.body.contains("gives me a task") && m.body.contains("Reply with hello")).await?;
+    t.expect("the answer in the chat", 60, |m| m.encrypted && !m.notice && m.body == "hello").await?;
+    t.pass("another program sends the owner a file, and gets the agent's answer to a task");
+
     send(room, "hold-stop").await?;
     let card = t.expect("progress before stop", 60, |m| m.notice && !m.edit && m.body.contains("Working")).await?;
     send(room, "discard this waiting message").await?;
@@ -716,6 +728,11 @@ async fn run_progress(t: &mut Tester, alice: &Client, room: &Room) -> Result<()>
     let checks = std::fs::read_to_string(t.work.join("home/checks.log"))?;
     anyhow::ensure!(checks.contains("\"said\":\"yes\"") && checks.contains("\"said\":\"no\"") && checks.lines().count() == 2, "checks: {checks}");
     t.pass("in Auto mode, a task goes on after a crash, and the safety check answers instead of the user");
+
+    // The check just said yes to this, because the owner had asked.
+    let answer = terminal(t, "ws", &["tell", "--wait", "go on by yourself"], "")?;
+    anyhow::ensure!(answer.contains("I left this for you") && answer.contains("echo ALONE-YES"), "{answer}");
+    t.pass("a program's task isn't the owner's word");
 
     // Something is left on its list, so it's asked to go on, and reports again.
     let previous = t.history.len();

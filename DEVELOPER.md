@@ -193,6 +193,7 @@ Only the maintainers see it. Say what an attacker can do, and how to reproduce i
 | `src/providers.rs` | memory plugins |
 | `src/pictures.rs` | pictures for the model, without where they were taken |
 | `src/voice.rs` | `ezharness voice`: choosing apps for voice notes and replies |
+| `src/tell.rs`, `src/gateway/told.rs` | `ezharness send` and `ezharness tell`: the command, and the gateway's side |
 | `src/jobs.rs`, `src/reminders.rs` | scheduled jobs and reminders |
 | `src/doctor.rs` | `ezharness doctor` |
 | `src/gateway/` | `ezharness gateway`: chats, approvals, commands, voice, jobs, the connector protocol |

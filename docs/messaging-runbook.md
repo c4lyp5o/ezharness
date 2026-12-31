@@ -169,6 +169,9 @@ The agent can send you any file in the workspace: a report, a picture, a zip of 
   the allowlist has joined, it isn't sent.
 - **It doesn't ask first,** in any mode: it changes nothing, and only you get it.
 
+Other programs and agents can send you files here too, and give your bot tasks:
+[let them reach your bot](other-agents.md).
+
 ## Reminders
 
 Ask in your own words, in your encrypted direct chat:
@@ -517,6 +520,7 @@ instead of typing the password.
     sessions/chats.json        room → session
     scratch/inbox/             files you sent
     jobs.json, reminders.json  scheduled jobs and reminders
+    told/                      files and tasks from other programs, until the gateway takes them
 ```
 
 Treat `session.json` like a password: it lets anyone act as the bot. To revoke it, sign

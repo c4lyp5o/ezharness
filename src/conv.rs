@@ -147,18 +147,23 @@ impl Conversation {
         self.meta.alone = self.ctl.unattended().then_some(alone);
         let mut journal = Journal::new(&self.meta);
         let (actor, external_id) = std::mem::take(&mut *lock(&self.ctl.origin));
-        let typed = lock(&self.ctl.original_text).take();
+        let told = self.ctl.told.swap(false, Ordering::Relaxed);
+        if told {
+            // What the owner allowed for the session was for what they ask.
+            self.ctl.revoke_admin();
+        }
+        let typed = lock(&self.ctl.original_text).take().filter(|_| !told);
         let is_typed = asked && typed.is_some();
         let spoken = self.ctl.spoken.swap(false, Ordering::Relaxed);
         *lock(&self.ctl.health_text) = if self.ctl.host_ui && is_typed && !spoken {
-            typed.as_deref().unwrap_or_default().lines().filter(|l| l.contains("http://")).collect::<Vec<_>>().join("\n")
+            health_lines(typed.as_deref().unwrap_or_default())
         } else { String::new() };
         let raw = typed.unwrap_or_else(|| text.to_owned());
         *lock(&self.ctl.memory_turn_project) = if self.ctl.remote && self.meta.audience == store::OWNER {
             store::named_project(&self.rt.paths,&raw).unwrap_or_default()
         } else { None };
         if asked {
-            journal.record(Event::new("user", json!({"role":"user","content":raw,"typed":is_typed,"spoken":spoken})).with_origin(actor, external_id));
+            journal.record(Event::new(if told { store::TOLD } else { "user" }, json!({"role":"user","content":raw,"typed":is_typed,"spoken":spoken})).with_origin(actor, external_id));
         } else {
             journal.record(Event::new("resumed", json!({})));
         }
@@ -362,6 +367,11 @@ impl Conversation {
         *lock(&self.ctl.original_text) = (!typed.is_empty()).then(|| typed.join("\n\n"));
         queued.iter().map(|m| m.text.as_str()).collect::<Vec<_>>().join("\n\n")
     }
+}
+
+/// The lines of a message that may name an address for a health check.
+pub fn health_lines(typed: &str) -> String {
+    typed.lines().filter(|l| l.contains("http://")).collect::<Vec<_>>().join("\n")
 }
 
 #[cfg(test)]
