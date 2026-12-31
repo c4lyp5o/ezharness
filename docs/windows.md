@@ -15,17 +15,17 @@ Open PowerShell. This downloads ezharness into your Downloads folder and unpacks
 
 ```powershell
 cd $HOME\Downloads
-curl.exe -fLO https://github.com/c4lyp5o/ezharness/releases/download/v1.1.0/ezharness_v1.1.0_windows_x86_64.zip
-Expand-Archive ezharness_v1.1.0_windows_x86_64.zip .
+curl.exe -fLO https://github.com/c4lyp5o/ezharness/releases/download/v1.2.0/ezharness_v1.2.0_windows_x86_64.zip
+Expand-Archive ezharness_v1.2.0_windows_x86_64.zip .
 ```
 
 Then install it. This puts it in `%LOCALAPPDATA%\Programs\ezharness`, and adds that folder to your PATH.
 
 ```powershell
-.\ezharness_v1.1.0_windows_x86_64\install.cmd
+.\ezharness_v1.2.0_windows_x86_64\install.cmd
 ```
 
-You should see `Installed ezharness 1.1.0 in …`. Then open a new PowerShell, so it finds
+You should see `Installed ezharness 1.2.0 in …`. Then open a new PowerShell, so it finds
 `ezharness`.
 
 To update, do the same with the newest zip from the
@@ -93,6 +93,7 @@ ezharness -C C:\Users\you\my-app
 | On Windows | What it means for you |
 |---|---|
 | No sandbox | In auto mode, a command that may change things asks you first, or the safety check answers. `/sandbox` says so. |
+| No server check | The tools that [check and restart services](auto-mode.md#check-your-linux-server) are only on Linux. Commands like `docker compose up` ask you each time, as on Linux. |
 | PowerShell | Every command asks or goes to the safety check, even one that only reads. "Always allow" for a program isn't offered. |
 | Git Bash | Used when there's no PowerShell. Commands that only read run without asking, as on Linux. |
 | Plugins | Their tools, hooks and MCP servers run with all your rights, whatever access they ask for. They don't get your key or other settings from ezharness, but they can read your files. ezharness warns about this when it starts, when you approve a plugin, and in `/sandbox`. Only add plugins you trust. |

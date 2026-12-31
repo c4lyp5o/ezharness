@@ -504,7 +504,11 @@ pub fn approval(title: &str, body: &str, reason: &str, diff: &[DiffLine], always
     if !reason.trim().is_empty() {
         s.push_str(&format!("▲ {}{BR}", escape(reason.trim())));
     }
-    s.push_str("Reply **y** to allow or **n** to decline, or tell me what to do instead.");
+    if title == crate::tools::ADMIN {
+        s.push_str("Type **y** to allow once or **n** to decline.");
+    } else {
+        s.push_str("Reply **y** to allow or **n** to decline, or tell me what to do instead.");
+    }
     if let Some(t) = turn {
         s.push_str(&format!("{BR}⏩ **s** = {}.", escape(t)));
     }
@@ -599,10 +603,10 @@ pub const COMMANDS: &[(&str, &str)] = &[
     ("stop", "interrupt what I'm doing"),
     ("retry", "try your last message again. You can add words: `!retry keep it short`"),
     ("cost", "what this session used, and what it cost"),
-    ("status", "what I'm doing now, the mode, the model and the context"),
+    ("status", "current task, mode, model, context tokens and when I compact"),
     ("new", "start a fresh session in this room"),
     ("mode", "show or switch the mode: auto, ask or plan"),
-    ("permissions", "full access, in your verified private chat: `!permissions full`, or `off`. `!yolo` turns it on right away"),
+    ("permissions", "admin approvals and full access in your verified private chat: `!permissions full`, or `off`. `!yolo` turns it on right away"),
     ("model", "show or switch the model"),
     ("effort", "show or switch how hard the model thinks: minimal, low, medium, high, xhigh, max or off"),
     ("todo", "my task list, and how far I am"),
@@ -713,6 +717,15 @@ pub fn model(name: &str, new: bool, busy: bool, listed: &[String]) -> String {
     }
     all.extend([String::new(), "Switch with `!model NAME`.".into()]);
     lines(&all)
+}
+
+pub fn context(limits: crate::llm::Limits, used: Option<u64>) -> String {
+    let total = limits.context as u64;
+    let window = match used {
+        Some(n) => format!("{} **{}%** · ~{} of {} tokens", bar(n, total), n.saturating_mul(100) / total, grouped(n), grouped(total)),
+        None => format!("{} tokens", grouped(total)),
+    };
+    format!("📏 Context: {window} · compacts near {} tokens", grouped(limits.compact_tokens as u64))
 }
 
 /// `1234567` as `1,234,567`.

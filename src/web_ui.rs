@@ -166,6 +166,7 @@ pub fn run(cfg: AiConfig, rt: Arc<Runtime>, mode: Mode, listen: Option<SocketAdd
     }
     let (tx, events) = mpsc::channel();
     let mut app = App::new(cfg, rt, mode, server_id);
+    app.conv.ctl.host_ui = host.is_some() && public.is_none();
     loop {
         for event in events.try_iter().take(128) {
             app.event(event);
@@ -385,14 +386,17 @@ impl App {
                 self.status = "Stopping…".into();
                 return Ok(());
             }
-            Some("approve" | "deny")
+            Some("revoke_admin") => { self.conv.ctl.revoke_admin(); return Ok(()); }
+            Some("approve" | "approve_session" | "deny")
                 if self
                     .approval
                     .as_ref()
                     .is_some_and(|(id, _)| action["id"].as_u64() == Some(*id)) =>
             {
                 let (_, approval) = self.approval.take().expect("pending approval");
-                let decision = if action["action"] == "approve" {
+                let decision = if action["action"] == "approve_session" && approval.title == crate::tools::ADMIN && approval.always.is_some() {
+                    Decision::Always
+                } else if action["action"] == "approve" {
                     Decision::Yes
                 } else {
                     Decision::No(None)
@@ -454,6 +458,7 @@ impl App {
                     self.conv.rt.clone(),
                     self.conv.ctl.mode(),
                 );
+                next.ctl.host_ui = self.conv.ctl.host_ui;
                 next.ctl.set_full(self.conv.ctl.full_on());
                 let warning = if action["action"] == "load" {
                     next.load(value)?
@@ -631,7 +636,7 @@ impl App {
             .collect();
         let approval = self.approval.as_ref().map(|(id, a)| {
             json!({
-                "id":id,"title":a.title,"body":a.body,"reason":a.reason,"diff":diff_rows(&a.diff),
+                "session":a.always.as_ref().filter(|_| a.title == crate::tools::ADMIN),"id":id,"title":a.title,"body":a.body,"reason":a.reason,"diff":diff_rows(&a.diff),
             })
         });
         let question = self
@@ -642,7 +647,7 @@ impl App {
             "server_id":self.server_id, "release_id":self.release_id, "version":env!("CARGO_PKG_VERSION"),
             "workspace": self.conv.rt.paths.root.file_name().unwrap_or_default().to_string_lossy(),
             "model":self.conv.cfg.model, "effort":self.conv.cfg.reasoning_effort, "id":self.conv.meta.id, "title":self.conv.meta.title,
-            "mode":self.conv.ctl.mode().label(), "full":self.conv.ctl.full_on(), "busy":self.busy, "partial":self.partial, "status":self.status,
+            "mode":self.conv.ctl.mode().label(), "admin":self.conv.ctl.admin(), "full":self.conv.ctl.full_on(), "busy":self.busy, "partial":self.partial, "status":self.status,
             "unfinished":self.conv.meta.unfinished.is_some(), "messages":messages, "sessions":sessions,
             "activity":self.activity, "artifacts":artifacts, "approval":approval, "question":question,
         })
@@ -812,6 +817,24 @@ mod tests {
     fn app(tag: &str) -> (super::App, std::path::PathBuf) {
         let (rt, _, base) = crate::tools::tests::test_rt(tag);
         (super::App::new(crate::config::AiConfig::default(), std::sync::Arc::new(rt), crate::config::Mode::Auto, "s".into()), base)
+    }
+
+    #[test]
+    fn session_grant_requires_the_current_admin_prompt() {
+        use serde_json::json;
+        use crate::llm::{Approval, Decision, Ev};
+        let (mut app,base) = app("web-admin");
+        let (tx,_rx) = std::sync::mpsc::channel();
+        for offered in [false,true] {
+            let (reply,rx) = std::sync::mpsc::channel();
+            app.event(Ev::Ask(Approval { title: crate::tools::ADMIN.into(), body: String::new(), reason: String::new(), diff: vec![], always: offered.then(|| "session".into()), turn: None, reply }));
+            let id = app.snapshot()["approval"]["id"].clone();
+            let _ = app.action(&json!({"action":"approve_session","id":999}),&tx);
+            assert!(rx.try_recv().is_err());
+            app.action(&json!({"action":"approve_session","id":id}),&tx).unwrap();
+            assert_eq!(rx.try_recv().unwrap(), if offered {Decision::Always} else {Decision::No(None)});
+        }
+        std::fs::remove_dir_all(base).unwrap();
     }
 
     #[test]

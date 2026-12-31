@@ -117,6 +117,9 @@ pub struct Controls {
     pub session_id: Arc<Mutex<String>>,
     pub audience: Arc<Mutex<String>>,
     pub remote: bool,
+    pub host_ui: bool,
+    pub health_text: Arc<Mutex<String>>,
+    pub admin_epoch: Arc<std::sync::atomic::AtomicU64>,
     /// The private chat that reminders can be sent to.
     pub reminds: Arc<Mutex<Option<crate::jobs::Destination>>>,
     pub memory_project: Arc<Mutex<Option<i64>>>,
@@ -124,6 +127,8 @@ pub struct Controls {
     pub original_text: Arc<Mutex<Option<String>>>,
     /// That was a voice note.
     pub spoken: Arc<AtomicBool>,
+    /// A program gave it (`ezharness tell`), so nothing in it is the user's word.
+    pub told: Arc<AtomicBool>,
     pub origin: Arc<Mutex<(Option<String>, Option<String>)>>,
     pub seq: Arc<AtomicUsize>,
     /// How the project's checks ended, for the agent's next turn.
@@ -171,7 +176,15 @@ impl Controls {
     pub fn full_on(&self) -> bool {
         self.full.load(Ordering::Relaxed)
     }
+    pub fn revoke_admin(&self) {
+        self.admin_epoch.fetch_add(1, Ordering::SeqCst);
+        lock(&self.always).remove("host_admin");
+    }
+    pub fn admin(&self) -> bool {
+        lock(&self.always).contains("host_admin")
+    }
     pub fn set_full(&self, on: bool) {
+        self.revoke_admin();
         self.full.store(on, Ordering::Relaxed);
     }
     /// `/permissions` in the terminal, `!permissions` in chat (`cmd`). Full
@@ -180,6 +193,7 @@ impl Controls {
         let args = args.split_whitespace().collect::<Vec<_>>().join(" ").to_ascii_lowercase();
         match args.as_str() {
             "" if self.full_on() => format!("Full access is **on**{}. `{cmd} off` turns it off.", if self.mode() == Mode::Plan { ", but plan mode stays read-only" } else { "" }),
+            "" if self.admin() => format!("Service and container starts, stops and restarts approved this session. `{cmd} off` revokes approval."),
             "" => format!("Full access is off: commands run in the sandbox, and approvals and the safety check work as usual. `{cmd} full` says what full access does."),
             "full" if self.full_on() => format!("Full access is already on. `{cmd} off` turns it off."),
             "full" => format!("Full access is still **off**.\n\n{FULL_ACCESS_WARNING}\n\nTo turn it on, send `{cmd} full yes`."),
@@ -200,6 +214,7 @@ impl Controls {
     pub fn permissions_now(&self) -> String {
         let named = |set: &HashSet<String>| {
             let mut items: Vec<String> = set.iter().map(|key| match key.split_once(':') {
+                None if key == "host_admin" => "service and container starts, stops and restarts".into(),
                 None if key == "edit" => "edits".to_string(),
                 Some(("shell", program)) => format!("`{program}` commands"),
                 Some(("outside", program)) => format!("`{program}` commands outside the sandbox"),
@@ -240,6 +255,8 @@ impl Controls {
     pub fn reset_session(&self, id: &str, todos: Vec<Todo>) {
         *lock(&self.session_id) = id.to_string();
         *lock(&self.todos) = todos;
+        self.revoke_admin();
+        lock(&self.health_text).clear();
         lock(&self.always).clear();
         lock(&self.turn).clear();
         lock(&self.reads).clear();

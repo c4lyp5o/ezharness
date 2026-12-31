@@ -141,6 +141,15 @@ impl Turn {
     /// request; if it calls one anyway, the tool says that nobody is there.
     fn specs(&self, depth: u8) -> Value {
         let mut specs = tools::specs(&self.cfg, depth, &self.plugins);
+        if let Some(list) = specs.as_array_mut() {
+            let host = tools::host_enabled(&self.ctl,self.interactive,depth);
+            list.retain(|t| match t["function"]["name"].as_str() {
+                // Also in plan mode, which refuses the change: these last for the
+                // whole turn, and it can go on to carry out the plan.
+                Some("host_status" | "host_admin") => host,
+                _ => true,
+            });
+        }
         if !self.interactive
             && let Some(list) = specs.as_array_mut()
         {
@@ -1013,6 +1022,11 @@ impl<'a> Agent<'a> {
                                     reminder = None;
                                 }
                                 journal::record_said(&self.t.ctl, m);
+                                if self.t.ctl.host_ui && !m.spoken {
+                                    let more = crate::conv::health_lines(m.typed.as_deref().unwrap_or_default());
+                                    let mut said = lock(&self.t.ctl.health_text);
+                                    *said = format!("{said}\n{more}").trim().to_string();
+                                }
                                 passed.push(format!("{}{context}", m.text));
                             }
                             Err(why) => self.send(Ev::Warn(why)),
@@ -1801,6 +1815,22 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_typed_message_can_name_an_address_to_check() {
+        let (mut c, base) = conversation("later-address");
+        c.ctl.host_ui = true;
+        let said = |text: &str, typed: bool, spoken| crate::rt::Said { text: text.into(), typed: typed.then(|| text.into()), spoken, ..Default::default() };
+        let (url, _asked) = model(vec![json!({"tool":"read_file","args":{"path":"missing"}}), "Done.".into()]);
+        c.cfg.base_url = url;
+        let (tx, _rx) = mpsc::channel();
+        let turn = c.turn(tx, false);
+        *lock(&turn.ctl.health_text) = "http://localhost:1/".into();
+        lock(&turn.ctl.inbox).extend([said("and http://localhost:2/ too", true, false), said("http://localhost:3/", true, true), said("http://localhost:4/", false, false)]);
+        Agent::new(&turn).run(&mut vec![json!({"role":"user","content":"check it"})], 0, 20, &mut String::new()).unwrap();
+        assert_eq!(*lock(&turn.ctl.health_text), "http://localhost:1/\nand http://localhost:2/ too");
+        let _ = std::fs::remove_dir_all(base);
+    }
+
+    #[test]
     fn unchanged_reads_warn_once_per_ordered_batch() {
         let (c, base) = conversation("unchanged");
         let (tx, _rx) = mpsc::channel();
@@ -1891,6 +1921,22 @@ pub(crate) mod tests {
         conv.ctl.set_mode(crate::config::Mode::Plan);
         let plan = names(false);
         assert!(has(&plan, "exit_plan") && !has(&plan, "ask_user"));
+        let _ = std::fs::remove_dir_all(base);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_plan_can_be_carried_out_with_the_host_tools() {
+        let (mut conv, base) = conversation("host-specs");
+        let has = |conv: &Conversation| {
+            let (tx, _rx) = mpsc::channel();
+            conv.turn(tx, true).specs(0).as_array().unwrap().iter().any(|t| t["function"]["name"] == "host_admin")
+        };
+        assert!(!has(&conv), "only where the owner is");
+        conv.ctl.host_ui = true;
+        // The tools are listed once a turn, and exit_plan changes the mode in between.
+        conv.ctl.set_mode(crate::config::Mode::Plan);
+        assert!(has(&conv));
         let _ = std::fs::remove_dir_all(base);
     }
 

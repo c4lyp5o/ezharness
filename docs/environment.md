@@ -204,7 +204,8 @@ outside = true
   - It stops a program that sends your files to a site you didn't expect. It can't see what's sent to
     one you allowed, and npm also takes uploads.
 - **`outside`:** the agent can ask to run a command with all your permissions, such as Docker. You see the
-  exact command, and it asks **every** time, unless you answer **s** to a Docker command. In [auto mode](auto-mode.md), a safety check answers. Say yes only if you know what it does: Docker can change
+  exact command, and it asks **every** time, unless you answer **s** to a Docker command. In [auto mode](auto-mode.md), a safety check
+  answers, except for `sudo` and changes to services or containers: those always ask you. Say yes only if you know what it does: Docker can change
   anything on the computer.
 
 ### Packages

@@ -8,6 +8,7 @@ mod progress;
 mod render;
 mod scheduled;
 mod speech;
+mod told;
 mod voice;
 
 use crate::os::Real;
@@ -135,6 +136,7 @@ pub fn run(cfg: AiConfig, rt: Arc<Runtime>, mode: Mode, connector: Option<PathBu
     scheduler.enabled = matrix;
     let voice = voice::Voice::new(matrix, &rt.paths.home);
     let speech = speech::Speech::new(matrix, &rt.paths);
+    let told = told::Told::open(&rt.paths);
     let mut gw = Gateway {
         out: Outbox { conn: Connector::new(chosen.exe, chosen.show, chosen.state, env), max_len: DEFAULT_MAX_LEN, waiting_for: HashMap::new(), private: HashMap::new(), owner_only: false },
         sessions: load_sessions(&rt.paths.sessions().join("chats.json")),
@@ -158,6 +160,7 @@ pub fn run(cfg: AiConfig, rt: Arc<Runtime>, mode: Mode, connector: Option<PathBu
         scheduler,
         voice,
         speech,
+        told,
     };
     gw.banner();
     if let Err(e) = gw.start_connector() {
@@ -194,6 +197,8 @@ enum Purpose {
     Approval,
     /// A file, and who waits to hear that it arrived.
     File { copy: PathBuf, reply: Sender<Result<(), String>> },
+    /// A program's task: the agent starts on it when the owner can see it.
+    Told { id: String },
 }
 
 /// Sending side: the connector plus bookkeeping, kept apart from the chats
@@ -366,7 +371,7 @@ impl TurnView {
 
 enum Waiting {
     /// `req` posted it, and `msg` is the message it became.
-    Approval { reply: Sender<Decision>, always: bool, turn: bool, req: u64, msg: Option<String> },
+    Approval { admin: bool, reply: Sender<Decision>, always: bool, turn: bool, req: u64, msg: Option<String> },
     Question { reply: Sender<Option<String>>, options: Vec<String> },
 }
 
@@ -387,6 +392,8 @@ struct Last {
     text: String,
     typed: Option<String>,
     origin: (Option<String>, Option<String>),
+    /// A program gave it.
+    told: bool,
     spoken: bool,
     spoken_by: Option<String>,
     error: Option<String>,
@@ -423,6 +430,7 @@ struct Gateway {
     scheduler: scheduled::Scheduler,
     voice: voice::Voice,
     speech: speech::Speech,
+    told: told::Told,
 }
 
 impl Gateway {
@@ -473,6 +481,7 @@ impl Gateway {
             Input::ConnExit(generation) if generation == self.out.conn.generation => {
                 let delay = self.out.conn.on_exit();
                 self.out.drop_files();
+                self.told_disconnected();
                 self.progress_disconnected();
                 self.scheduler.disconnected();
                 self.voice.cancel(None);
@@ -498,6 +507,7 @@ impl Gateway {
         }
         self.tick_reminders();
         self.tick_jobs();
+        self.tick_told();
         for kept in [&self.speech.kept, &self.voice.kept] {
             if speech::let_go_if_idle(kept, speech::IDLE) {
                 log("stopped an idle voice app: it starts again when it's needed".into());
@@ -628,6 +638,7 @@ impl Gateway {
                         }
                     }
                     Some((_, Purpose::File { copy, reply })) => file_done(&copy, &reply, Err(message)),
+                    Some((_, Purpose::Told { id })) => self.told_failed(&id, format!("it couldn't be posted in the owner's chat, so the agent didn't get it: {message}")),
                     _ => {}
                 }
             }
@@ -667,6 +678,7 @@ impl Gateway {
                 }
             }
             Purpose::File { copy, reply } => file_done(&copy, &reply, Ok(())),
+            Purpose::Told { id } => self.told_shown(&id),
             Purpose::Approval => {
                 // Not an earlier one's, answered before this came: a tap there isn't about this one.
                 if let Some(Waiting::Approval { msg, req: posted, .. }) = self.chats.get_mut(&chat).and_then(|c| c.waiting.as_mut())
@@ -827,6 +839,7 @@ impl Gateway {
         if self.active.as_deref() == Some(chat) {
             if current.is_some() && let Some(c) = self.chats.get_mut(chat) {
                 self.dropped_private.insert(chat.into());
+                c.conv.ctl.revoke_admin();
                 c.waiting = None;
                 lock(&c.conv.ctl.inbox).clear();
                 c.conv.ctl.cancel.store(true, Ordering::SeqCst);
@@ -852,6 +865,7 @@ impl Gateway {
         let cfg = AiConfig { channel: Some(self.network.clone()), sends_files: self.files && !self.out.messages_only(chat), reminds: self.scheduler.on(), ..self.cfg.clone() };
         let mut conv = Conversation::new(cfg, self.rt.clone(), self.mode);
         conv.ctl.remote = true;
+        conv.ctl.host_ui = self.native_matrix && private;
         if private {
             *lock(&conv.ctl.memory_project) = memory::select_project(&self.rt.paths,&route,None).ok().flatten().map(|v|v.0);
         } else {
@@ -958,6 +972,7 @@ impl Gateway {
                 text: text.clone(),
                 typed: lock(&c.conv.ctl.original_text).clone(),
                 origin: lock(&c.conv.ctl.origin).clone(),
+                told: c.conv.ctl.told.load(Ordering::Relaxed),
                 spoken: c.conv.ctl.spoken.load(Ordering::Relaxed),
                 spoken_by: c.spoken_by.clone(),
                 error: None,
@@ -977,7 +992,9 @@ impl Gateway {
             }
             Err(e) => {
                 c.spoken_by = None;
+                c.conv.ctl.told.store(false, Ordering::Relaxed);
                 self.out.say(chat, &format!("⚠️ {}", render::sentence(&e)), false);
+                self.told_done(Err(e));
                 self.next_in_queue();
             }
         }
@@ -994,6 +1011,7 @@ impl Gateway {
                     }
                     self.out.private.remove(chat);
                     self.dropped_private.remove(chat);
+                    self.told_done(Err("who can read the chat changed, so the agent stopped".into()));
                     self.active = None;
                     self.next_in_queue();
                 }
@@ -1048,7 +1066,7 @@ impl Gateway {
                 let text = render::approval(&a.title, &a.body, &a.reason, &a.diff, a.always.as_deref(), a.turn.as_deref());
                 let req = self.out.say(chat, &text, false);
                 self.out.waiting_for.insert(req, (chat.to_string(), Purpose::Approval));
-                c.waiting = Some(Waiting::Approval { reply: a.reply, always: a.always.is_some(), turn: a.turn.is_some(), req, msg: None });
+                c.waiting = Some(Waiting::Approval { admin: a.title == crate::tools::ADMIN, reply: a.reply, always: a.always.is_some(), turn: a.turn.is_some(), req, msg: None });
             }
             Ev::Question(q) => {
                 self.out.typing(chat, false);
@@ -1170,6 +1188,13 @@ impl Gateway {
                 Progress::NotSent | Progress::Failed => {}
             }
         }
+        if !v.compacting {
+            self.told_done(match error.as_deref() {
+                None => Ok(answer.to_string()),
+                Some("cancelled") => Err("the user stopped it".into()),
+                Some(e) => Err(format!("it ended early: {e}")),
+            });
+        }
         self.active = None;
         self.remember_session(chat);
         // Messages that arrived after the agent's last step (or right after a !stop).
@@ -1188,12 +1213,23 @@ impl Gateway {
         }
         let Some((chat, text, id)) = self.queue.pop_front() else { return };
         self.apply_origin(&chat,&id);
+        self.told_next(&chat, &id);
         self.start_turn(&chat,text);
     }
 
     /// The user's reply to a pending approval or question.
     fn answer(&mut self, chat: &str, text: &str, msg: Option<&str>) {
         let Some(c) = self.chats.get_mut(chat) else { return };
+        if let Some(Waiting::Approval { admin: true, always, .. }) = &c.waiting {
+            let typed = msg.and_then(|id| self.origins.get(id)).is_some_and(|(_,_,raw,voice)| !voice && raw.trim() == text);
+            let said = text.to_ascii_lowercase();
+            // Declining is always safe, also with a reaction.
+            let allowed = matches!(said.as_str(), "n" | "no") || typed && (matches!(said.as_str(), "y" | "yes") || *always && said == "a");
+            if !allowed {
+                self.out.say(chat, "Type y or n, or a only if offered.", true);
+                return;
+            }
+        }
         match c.waiting.take() {
             Some(Waiting::Approval { reply, always, turn, .. }) => {
                 let d = match render::parse_approval(text, always, turn) {
@@ -1240,6 +1276,7 @@ impl Gateway {
         if !more.is_empty() {
             last.text = format!("{}\n\n{more}", last.text);
             last.typed = Some(last.typed.map_or_else(|| more.to_string(), |t| format!("{t}\n\n{more}")));
+            last.told = false; // Now the user asks for it.
         }
         let ended = match last.error.as_deref() {
             None => "You answered it, and they want another try: a better answer, not the same one.".to_string(),
@@ -1247,6 +1284,7 @@ impl Gateway {
             Some(e) => format!("It ended early with an error: {}.", render::clip(e, 300)),
         };
         c.conv.reminders.push(format!("The user sent !retry: this is their last message again. {ended} What you did for it is still done, as the history shows. Look at what's really there before you change anything, and don't repeat a step that already worked."));
+        c.conv.ctl.told.store(last.told, Ordering::Relaxed);
         *lock(&c.conv.ctl.original_text) = last.typed;
         *lock(&c.conv.ctl.origin) = last.origin;
         c.conv.ctl.spoken.store(last.spoken, Ordering::Relaxed);
@@ -1306,7 +1344,7 @@ impl Gateway {
                 let soul = self.rt.soul().name;
                 let live = c.view.as_ref().filter(|_| busy_here).map_or(0, |v| v.prompt);
                 let est = (crate::llm::context::estimate_tokens(&c.conv.msgs) as u64).max(live);
-                let total = crate::llm::ezllm::context(&c.conv.cfg) as u64;
+                let limits = crate::llm::Limits::of(&c.conv.cfg);
                 let mode = c.conv.ctl.mode();
                 let now = if let Some(v) = c.view.as_ref().filter(|_| busy_here) { render::now_doing(&v.steps, v.started.elapsed(), &v.live(c.waiting.is_some())) } else if busy_here { "working on your request".to_string() } else if self.voice.working_in(chat) { "transcribing a voice note".into() } else if busy_elsewhere { "busy in another room".into() } else { "idle".into() };
                 let now = if self.scheduler.busy() { format!("{now} · a scheduled job is running") } else { now };
@@ -1324,7 +1362,7 @@ impl Gateway {
                     format!("🧠 Model: {} · effort **{}**", render::code(&c.conv.cfg.model), crate::llm::effort_label(&c.conv.cfg).unwrap_or_else(|| "the model's own".into())),
                 ];
                 lines.extend(crate::llm::ezllm::label(&c.conv.cfg).map(|l| format!("🔀 Gateway: {}", render::escape(&l))));
-                lines.push(format!("📏 Context: {} **{}%** · ~{} of {} tokens · summarizes at {}%", render::bar(est, total), (est * 100).checked_div(total).unwrap_or(0), render::grouped(est), render::grouped(total), c.conv.cfg.compact_at));
+                lines.push(render::context(limits, Some(est)));
                 lines.extend(c.conv.meta.usage_line().map(|u| format!("🧮 Tokens: {u}")));
                 lines.extend([
                     String::new(),
@@ -1339,7 +1377,7 @@ impl Gateway {
                     log(format!("{chat}: {e}"));
                 }
                 let model = format!("🧠 Model: {} · effort {}", render::code(&c.conv.cfg.model), c.conv.cfg.reasoning_effort.as_deref().unwrap_or("the model's own"));
-                let context = format!("📏 Context: {} · summarizes at {}%", crate::llm::usage::context_label(crate::llm::ezllm::context(&c.conv.cfg)).to_uppercase(), c.conv.cfg.compact_at);
+                let context = render::context(crate::llm::Limits::of(&c.conv.cfg), None);
                 self.remember_session(chat);
                 let mut lines = vec![
                     "🆕 **New session**".to_string(),
@@ -1769,6 +1807,7 @@ done
             scheduler: scheduled::Scheduler::default(),
             voice: voice::Voice::default(),
             speech: speech::Speech::default(),
+            told: told::Told::default(),
         };
         (gw, rx)
     }
@@ -1916,7 +1955,7 @@ done
         gw.command(&dest.chat, "new", "");
         until(&mut gw, &|_| got().contains("New session"));
         let new = got().lines().rev().find(|l| l.contains("New session")).unwrap().to_string();
-        for part in ["🧠 Model: `test` · effort xhigh", "📏 Context: ", "summarizes at ", "🗣️ Voice replies: not set up", &format!("⏰ Next job: #{news} Find the news of the day · "), "20:00", "1 reminder", &format!("📦 ezharness {}", env!("CARGO_PKG_VERSION"))] {
+        for part in ["🧠 Model: `test` · effort xhigh", "📏 Context: ", "compacts near ", "🗣️ Voice replies: not set up", &format!("⏰ Next job: #{news} Find the news of the day · "), "20:00", "1 reminder", &format!("📦 ezharness {}", env!("CARGO_PKG_VERSION"))] {
             assert!(new.contains(part), "{part}: {new}");
         }
         gw.job_command(&dest.chat, &dest.owner, true, &format!("cancel {news}"));
@@ -1972,7 +2011,11 @@ done
                 std::thread::sleep(Duration::from_millis(50));
             }
         };
+        let cfg = &mut gw.chats.get_mut("room").unwrap().conv.cfg;
+        cfg.context = 200_000;
+        cfg.compact_at = 90;
         let plain = status(&mut gw, 1);
+        assert!(plain.contains("compacts near 175,000 tokens") && !plain.contains("summarizes at 90%"), "{plain}");
         assert!(plain.contains("Now:") && !plain.contains("ezllm"), "{plain}");
         gw.chats.get_mut("room").unwrap().conv.cfg = crate::llm::ezllm::learned("gateway-status", "medium");
         let got = status(&mut gw, 2);
@@ -2159,7 +2202,7 @@ done
         assert!(got[card..status].contains("make probe") && !got[card..].contains(r#""type":"edit""#), "{got}");
         let status = &got[at("Now:")..];
         let cfg = &gw.chats["room"].conv.cfg;
-        let context = format!("Context: {} **{}%** · ~150,000 of {} tokens · summarizes at {}%", render::bar(150_000, cfg.context as u64), 150_000 * 100 / cfg.context, render::grouped(cfg.context as u64), cfg.compact_at);
+        let context = format!("Context: {} **{}%** · ~150,000 of {} tokens · compacts near {} tokens", render::bar(150_000, cfg.context as u64), 150_000 * 100 / cfg.context, render::grouped(cfg.context as u64), render::grouped(crate::llm::Limits::of(cfg).compact_tokens as u64));
         assert!(got.contains(&context), "{context}: {got}");
         assert!(got.contains("Access: sandboxed · approved for this session: `cargo` commands"), "{got}");
         assert!(got.contains("Access: sandboxed"), "status says whether full access is on: {got}");
@@ -2421,6 +2464,36 @@ done
         let notes = gw.take_files(&[proto::File { path: "/etc/hostname".into(), name: "x.txt".into(), mime: String::new() }]);
         assert!(notes.len() == 1 && notes[0].contains("x.txt") && notes[0].contains("couldn't"), "{notes:?}");
         let _ = std::fs::remove_dir_all(base);
+    }
+
+    #[test]
+    fn admin_needs_typed_input() {
+        let (rt, _, base) = crate::tools::tests::test_rt("gateway-admin");
+        let (mut gw, _rx) = gateway(rt, &base.join("connector"));
+        gw.ensure_chat("!a");
+        let (reply, answer) = mpsc::channel();
+        gw.chats.get_mut("!a").unwrap().waiting = Some(Waiting::Approval {
+            reply, admin: true, always: true, turn: false, req: 1, msg: None,
+        });
+        gw.answer("!a", "y", None);
+        for (id, text, voice) in [("one","a",true),("two","s",false),("three","a",false)] {
+            assert!(answer.try_recv().is_err());
+            gw.origins.insert(id.into(), ("owner".into(), id.into(), text.into(), voice));
+            gw.answer("!a",text,Some(id));
+        }
+        assert_eq!(answer.try_recv().unwrap(), Decision::Always);
+
+        // A reaction can decline, but not approve.
+        let (reply, answer) = mpsc::channel();
+        gw.allow = vec!["@me:x".into()];
+        gw.chats.get_mut("!a").unwrap().waiting = Some(Waiting::Approval {
+            reply, admin: true, always: true, turn: false, req: 2, msg: Some("$ask".into()),
+        });
+        gw.on_reaction("!a", "@me:x", "$ask", "👍", true);
+        assert!(answer.try_recv().is_err());
+        gw.on_reaction("!a", "@me:x", "$ask", "❌", false);
+        assert_eq!(answer.try_recv().unwrap(), Decision::No(None));
+        std::fs::remove_dir_all(base).unwrap();
     }
 
     #[test]

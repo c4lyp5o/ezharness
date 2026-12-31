@@ -96,6 +96,20 @@ impl Deed {
         }
     }
 
+    /// Does any of it use admin rights?
+    pub fn is_admin(&self) -> bool {
+        self.facts.iter().any(|f| f == ADMIN)
+    }
+
+    /// The owner approves the admin rights themselves, so they needn't have
+    /// written about them, too. The check still judges the rest.
+    pub fn before_the_owner(mut self) -> Deed {
+        if self.rule == ask_first(ADMIN) {
+            self.rule = Rule::Check;
+        }
+        self
+    }
+
     pub fn outside(ctx: &ToolCtx, command: &str, cwd: &Path, danger: Option<&str>) -> Deed {
         let places = [ctx.rt.paths.scratch(), ctx.rt.paths.skills_project()];
         let at = At { cwd, root: &ctx.rt.paths.root, folders: &ctx.rt.jail.folders().0, places: &places, home: crate::config::home_dir() };
@@ -129,7 +143,7 @@ impl Deed {
                 facts.push(fact);
             }
         }
-        Deed { what, brief: code(command), facts, rule, matters: true, inside: false, scripts: seen.scripts, names: seen.names }
+        Deed { what, brief: code(command), facts, rule, matters: true, inside: false, scripts: seen.scripts.into_iter().chain(seen.held).collect(), names: seen.names }
     }
 
     /// The scripts that the check read, to run only if they're still the same.
@@ -173,6 +187,8 @@ struct Seen {
     pushes: Vec<PathBuf>,
     /// Scripts that it runs, read whole.
     scripts: Vec<(PathBuf, String)>,
+    /// Those that the check doesn't get to read, only the owner.
+    held: Vec<(PathBuf, String)>,
     /// Projects that it deletes from GitHub, for good.
     names: Vec<String>,
 }
@@ -616,9 +632,14 @@ fn outside(script: &str, at: &At, seen: &mut Seen) -> Rule {
         if matches!(rule, Rule::Never(_)) {
             return rule;
         }
+        if rule == ask_first(ADMIN) {
+            seen.facts.push(ADMIN.into());
+        }
         found = match (found, rule) {
             (Rule::Plainly(w), _) | (_, Rule::Plainly(w)) => Rule::Plainly(w),
             (Rule::Check, new) => new,
+            // The owner is asked about admin rights anyway: that can't hide another reason.
+            (Rule::Allowed(w), new @ Rule::Allowed(_)) if w == ADMIN => new,
             (old, _) => old,
         };
     }
@@ -959,13 +980,17 @@ fn script(file: &str, cwd: &Path, at: &At, seen: &mut Seen) -> Rule {
     let Some(text) = text else {
         return ask_first("it runs a file that the check can't read whole. It reads a script of up to 16 KB, in plain text");
     };
-    if let Some(rule) = scanned(&text, cwd, at) {
+    let rule = scanned(&text, cwd, at).unwrap_or(Rule::Check);
+    if rule != Rule::Check && rule != ask_first(ADMIN) {
+        if matches!(rule, Rule::Allowed(_)) {
+            seen.held.push((path, text));
+        }
         return rule;
     }
     seen.facts.push("all of each script that it runs is under `scripts`, as you read it. ezharness runs it only if it hasn't changed since".into());
     seen.facts.push(OWNER.into());
     seen.scripts.push((path, text));
-    Rule::Check
+    rule
 }
 
 /// What the check of a plain command would stop in a script, too: ezharness
@@ -975,14 +1000,15 @@ fn scanned(text: &str, cwd: &Path, at: &At) -> Option<Rule> {
     if words.iter().any(|w| is_own(w, cwd, at)) {
         return Some(Rule::Never(OWN.into()));
     }
-    if words.iter().any(|w| matches!(program(w), "sudo" | "doas" | "pkexec" | "su" | "run0")) {
-        return Some(ask_first(ADMIN));
+    if words.windows(2).any(|w| w == ["repo", "delete"]) {
+        return Some(Rule::Plainly(BY_NAME.into()));
     }
     if words.iter().any(|w| is_secret(w, cwd, at)) {
         return Some(ask_first(KEYS));
     }
-    if words.windows(2).any(|w| w == ["repo", "delete"]) {
-        return Some(Rule::Plainly(BY_NAME.into()));
+    // Last, as the owner is asked about it anyway.
+    if words.iter().any(|w| matches!(program(w), "sudo" | "doas" | "pkexec" | "su" | "run0")) {
+        return Some(ask_first(ADMIN));
     }
     None
 }

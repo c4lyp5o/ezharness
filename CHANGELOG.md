@@ -5,6 +5,42 @@ and versions follow [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [1.2.0] - 2026-12-31
+
+Your agent can check the Linux computer it runs on, and restart a service or container when you say yes. Other programs
+and agents, like Claude Code, can send you files and give your bot tasks. `sudo` and
+commands that change services or containers now wait for you, also in auto mode: [what changes for
+you](docs/upgrading.md#from-11-to-12-admin-commands-wait-for-you).
+
+### Added
+
+- **Check your Linux server.** Ask for a health report: memory, disks, services, containers, recent errors and a local web
+  address. It needs no approval, as it changes nothing. [How to](docs/auto-mode.md#check-your-linux-server)
+- **Restart a service or container.** Your agent can start, stop or restart one after you approve it, once or for the
+  session. It asks every time if that could lock you out, like SSH, Docker, networking or Traefik, or if it uses files that
+  your agent can change.
+- What looks like a password or key is left out of the logs that your agent reads. The report says how many possible
+  errors it left out, and gives you the command to read the whole log yourself.
+- **Files and tasks from other programs.** `ezharness send app.apk "The new build"` posts a file in your private chat, and
+  `ezharness tell "Test it"` gives your bot a task. With `--wait`, the answer is printed too. Your bot knows that you
+  didn't write it, so it can't approve anything. [Let other agents use it](docs/other-agents.md)
+- [Two ready checks for host jobs](docs/messaging-runbook.md#get-an-alert-when-a-check-fails) that write to you only when
+  something is wrong: free disk space, and a local web service.
+
+### Changed
+
+- **Admin commands wait for you.** `sudo`, `systemctl restart`, `docker compose up`, `docker run`, `podman` and the like ask
+  you each time, also in auto mode, where the safety check used to answer. The same goes for a script that names them,
+  after the check has read it. Commands that only look, like `docker ps`, work as before. `ezharness -p` needs `--yes`
+  for them, and plan mode refuses them.
+- A prompt on the command line that starts with the word `send` or `tell` now needs `--` before it, or quotes around all
+  of it: `ezharness -- tell me a joke`.
+- `!status` and `!new` show at how many tokens the chat gets summarized, with the room for replies taken into account.
+
+### Fixed
+
+- `ezharness --help` printed `no command`, instead of the help.
+
 ## [1.1.0] - 2026-12-29
 
 Your own scripts can run on a schedule, and backups are smaller. If you use the nightly backup,

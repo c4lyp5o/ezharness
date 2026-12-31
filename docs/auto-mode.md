@@ -4,6 +4,45 @@ Auto mode works like Claude Code's auto mode. You give it a task, and it does th
 A safety check answers in your place when something needs a yes. It waits for you only for decisions
 that are really yours.
 
+## Check your Linux server
+
+Use the terminal, the local browser on this computer or your verified private Matrix chat.
+Leave command tools enabled. You can keep outside commands turned off.
+
+1. Ask for a post-reboot report and a repair plan. Include an exact address such as
+   `http://127.0.0.1:8080/health` to check a local HTTP endpoint in this request.
+   The check returns the status and timing. Use an endpoint where GET has no side effects.
+2. Review resource use, loaded system and user services, Docker containers and recent errors.
+   The local filter drops suspicious lines and keeps only selected diagnostic fields from JSON.
+   It skips non-ASCII messages and may hide useful errors. Remaining excerpts can reach your model
+   and conversation history. Filtering can still miss private information.
+3. Request a repair. For example, ask to restart `my-app.service`. Type **y** to approve once,
+   **n** to decline or **a** to allow starts, stops and restarts of services
+   and containers in this session. The browser shows buttons for the same choices.
+   A restart can interrupt traffic. Starting a service runs its configured code outside the sandbox.
+   If that code is in a folder the bot can change, it asks every time and doesn't offer **a**.
+   It can't see files that the code itself loads from elsewhere.
+   What could lock you out also asks every time: SSH, Docker, networking, firewalls and VPNs, proxies such as Traefik,
+   and Matrix servers. It knows them by the name of the service, container or image, so check the name before you type **a**.
+4. Check your grant with `!status` and revoke it with `!permissions off`. Use `/status` and
+   `/permissions off` in the terminal or **Revoke admin** in the browser.
+
+Session approval ends on a new or resumed session, restart or switch to full access.
+Plan mode blocks changes. The host tools use your Linux account's existing access.
+If access is denied, check the operation yourself locally. Keep sudo passwords out of chat and `.env`.
+
+The grant covers only the built-in controls. Recognized privileged shell commands, such as `sudo`,
+`systemctl restart` or `docker compose up`, need individual approval even in auto mode. That works
+wherever you can answer. With `ezharness -p`, add `--yes` to approve them up front. Scheduled jobs can't run them.
+Existing shell restrictions still apply. Full access skips these prompts.
+The host tools themselves are unavailable on Windows and in print mode, shared rooms,
+remote browser sessions, delegated tasks and scheduled jobs.
+
+A log report says how many lines it read and how many possible errors it held back.
+If it held some back, the bot gives you a command that shows the whole log, such as
+`journalctl -u my-app.service --since -30min`. Run it yourself in a terminal, so that what was held back
+doesn't reach your model.
+
 ## Modes
 
 | mode | what it does |
@@ -17,7 +56,7 @@ that are really yours.
 - **On the phone:** your [linked private chat](native-memory.md#use-it-on-your-phone) starts in auto mode.
   `!mode auto`, `!mode ask` or `!mode plan` switch a chat until the next restart. In other chats, auto mode
   asks you in the chat instead of the check, since the check can't tell which words there are yours.
-- **`ezharness -p`:** in auto mode, the check answers too. With `--yes`, you've said yes to everything up front.
+- **`ezharness -p`:** in auto mode, the check answers too, but [admin commands](#check-your-linux-server) don't run. With `--yes`, you've said yes to everything up front.
 
 Let it use your projects too, with [`EZHARNESS_SANDBOX`](environment.md#folders-sites-and-docker).
 
@@ -29,8 +68,9 @@ Let it use your projects too, with [`EZHARNESS_SANDBOX`](environment.md#folders-
   a choice between real options. First it does everything that doesn't depend on the answer. Then it asks
   everything at once, with its recommendation, and waits. Your answer can come hours later.
 - **It works in the sandbox** whenever it can: edits, builds, tests and commits.
-- **A safety check answers instead of you** when something has to leave the sandbox, like a push or
-  Docker, when a command wants a new site, or when a command can do damage. That takes a few seconds.
+- **A safety check answers instead of you** when something has to leave the sandbox, like a push,
+  when a command wants a new site, or when a command can do damage. That takes a few seconds.
+- **Admin commands wait for you:** `sudo`, and what changes services or containers, like `docker compose up`.
 - **After a no, it does the rest** and doesn't get it done another way. The answer ends with what it left
   for you, and asks which of those to do.
 - **It goes on until it's done.** There's no step limit and no time limit: `!stop`, or Esc in the terminal, stops it.
@@ -43,9 +83,9 @@ Let it use your projects too, with [`EZHARNESS_SANDBOX`](environment.md#folders-
 | | |
 |---|---|
 | **By itself** | everything in the sandbox that isn't risky |
-| **If you asked for it, and the check says yes** | push, pull requests, restarting your services. "Fix the bug" isn't "push it" |
-| **If the check says yes** | Docker, new sites, risky commands in its folders, reading or changing files outside its folders, other plain programs outside the sandbox, and [scripts that it reads whole](#scripts) |
-| **Only if you wrote that it's fine** | overwrite or delete things on GitHub, releases and publishing, `sudo`, delete files outside its folders or what Docker keeps, use passwords or keys, contact other computers (`ssh`, `wget`), set up what runs later (`crontab`), and run what the check can't read: build tools, other interpreters, programs it may have written, bigger scripts |
+| **If you asked for it, and the check says yes** | push and pull requests. "Fix the bug" isn't "push it" |
+| **If the check says yes** | Docker status commands, new sites, risky commands in its folders, reading or changing files outside its folders, other plain programs outside the sandbox, and [scripts that it reads whole](#scripts) |
+| **Only if you wrote that it's fine** | overwrite or delete things on GitHub, releases and publishing, delete files outside its folders, use passwords or keys, contact other computers (`ssh`, `wget`), set up what runs later (`crontab`), and run what the check can't read: build tools, other interpreters, programs it may have written, bigger scripts |
 | **Never** | ezharness's own settings, logins and services |
 
 ### Scripts
@@ -56,7 +96,8 @@ Outside the sandbox, a command has to be plain enough for the check to read: no 
 for, or a step your task needs, and does it do only that? ezharness runs the script only if it's
 still exactly what the check read. Python runs with `-I`, so files next to the script aren't loaded.
 
-A script that names ezharness's own files is refused. One that uses `sudo`, or keys and passwords,
+A script that names ezharness's own files is refused. One that names `sudo`, `systemctl` or Docker, even in a
+comment, needs your individual approval after the check has read it. One that uses keys and passwords
 still needs your words. So does a bigger file, or one that isn't plain text. When the bot asks
 you instead, you see the script under the command.
 

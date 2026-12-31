@@ -338,6 +338,7 @@ function drawInteraction({approval, question}) {
     const actions = element("div", undefined, "mt-3 flex flex-wrap gap-2");
     actions.append(
       button("Allow once", () => action("approve", "", approval.id), "btn btn-primary"),
+      ...(approval.session ? [button(approval.session, () => action("approve_session", "", approval.id), "btn")] : []),
       button("Deny", () => action("deny", "", approval.id), "btn"),
     );
     return [
@@ -468,6 +469,12 @@ function render(next) {
   for (const id of ["new", "mode", "effort", "prompt", "send"]) $(id).disabled = next.busy;
   // Always switchable, so it can be turned off mid-turn.
   $("access").disabled = false;
+  if (!next.admin) $("revoke-admin")?.remove();
+  if (next.admin && !$("revoke-admin")) {
+    const revoke = button("Revoke admin", () => action("revoke_admin"), "btn");
+    revoke.id = "revoke-admin";
+    $("access").after(revoke);
+  }
   $("access").value = next.full ? "full" : "";
   $("access").dataset.on = String(Boolean(next.full));
   $("continue").hidden = !next.unfinished || next.busy;

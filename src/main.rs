@@ -30,6 +30,7 @@ mod session;
 mod shell;
 mod skills;
 mod soul;
+mod tell;
 mod tools;
 mod ui;
 mod verify;
@@ -72,6 +73,7 @@ struct Args {
     memory: Option<Vec<String>>,
     sessions: bool,
     jobs: Option<String>,
+    tell: Option<tell::Call>,
     prompt: Vec<String>,
 }
 
@@ -84,6 +86,10 @@ USAGE
   ezharness [-C DIR] sessions  list past sessions in this workspace
   ezharness [-C DIR] jobs [history | pause | resume | cancel ID]
                                the bot's reminders and scheduled jobs
+  ezharness send FILE [\"NOTE\"]
+                               for programs: send the bot's owner a file in chat
+  ezharness tell [--wait] \"MESSAGE\"
+                               for programs: give the bot a task (tell --help)
   ezharness plugins [list | new NAME | add NAME-FOLDER-OR-URL [NAME] |
                      mcp NAME URL-OR-COMMAND… | enable NAME | disable NAME]
   ezharness voice              choose an app for voice notes, or turn them off
@@ -116,7 +122,7 @@ or ~/.ezharness/config.toml.
 Run with no model configured to see the setup guide.";
 
 /// The first words that aren't a prompt.
-const SUBCOMMANDS: &[&str] = &["web", "gateway", "sessions", "jobs", "plugins", "voice", "doctor", "memory", "help"];
+const SUBCOMMANDS: &[&str] = &["web", "gateway", "sessions", "jobs", "send", "tell", "plugins", "voice", "doctor", "memory", "help"];
 
 fn usage() -> String {
     format!("ezharness {} — a terminal agent with a soul, memory and skills, jailed to one folder\n\n{USAGE}", env!("CARGO_PKG_VERSION"))
@@ -218,6 +224,10 @@ fn parse_args(mut raw: Vec<String>) -> Result<Args, String> {
                     println!("{}", usage());
                     std::process::exit(0);
                 }
+                ("send" | "tell", rest) => {
+                    a.tell = Some(tell::parse(&arg, rest)?);
+                    return Ok(a);
+                }
                 ("sessions", []) => {
                     a.sessions = true;
                     return Ok(a);
@@ -226,7 +236,7 @@ fn parse_args(mut raw: Vec<String>) -> Result<Args, String> {
                     a.jobs = Some(rest.join(" "));
                     return Ok(a);
                 }
-                (word, []) => if let Some(meant) = ui::meant(word, SUBCOMMANDS.iter().copied()) {
+                (word, []) if !word.starts_with('-') => if let Some(meant) = ui::meant(word, SUBCOMMANDS.iter().copied()) {
                     return Err(format!("no command `{word}`. Did you mean `{meant}`? To send it as a prompt: ezharness -- {word}"));
                 },
                 _ => {}
@@ -358,6 +368,10 @@ fn main() {
     }
     if let Some(json) = args.doctor {
         std::process::exit(doctor::run(&args, json));
+    }
+    if let Some(call) = &args.tell {
+        let root = args.workspace.clone().map(|dir| workspace(Some(dir)).unwrap_or_else(|e| fail(&e)));
+        std::process::exit(tell::cli(&config::home(), root.as_deref(), call));
     }
     let root = workspace(args.workspace.clone()).unwrap_or_else(|e| fail(&e));
     let config::Loaded { mut ai, mut settings, dotenv_keys, dotenv_files, mut notices } = config::load(&root, config::workspace_settings(&root, args.gateway)).unwrap_or_else(|e| fail(&e));
@@ -669,6 +683,14 @@ mod tests {
         }
         for (typo, meant) in [("doctr", "doctor"), ("job", "jobs"), ("session", "sessions"), ("-C /tmp plugin", "plugins")] {
             assert!(parse(typo).err().unwrap().contains(&format!("Did you mean `{meant}`?")), "{typo}");
+        }
+    }
+
+    #[test]
+    fn an_option_is_not_a_mistyped_command() {
+        let parse = |arg: &str| super::parse_args(vec![arg.into()]);
+        for option in ["--jobs", "--web", "--helps"] {
+            assert!(parse(option).err().unwrap().contains("unknown option"), "{option}");
         }
     }
 

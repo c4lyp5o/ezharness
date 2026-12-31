@@ -102,6 +102,14 @@ fn project_folder(home: &Path, root: &Path) -> PathBuf {
     }
 }
 
+pub const TOLD: &str = "told";
+
+/// The folders of all workspaces, and which workspace each is for.
+pub fn projects(home: &Path) -> Vec<(PathBuf, PathBuf)> {
+    let folders = std::fs::read_dir(home.join(PROJECTS)).into_iter().flatten().flatten().map(|f| f.path());
+    folders.filter_map(|f| Some((f.clone(), String::from_utf8_lossy(&std::fs::read(f.join(PATH_FILE)).ok()?).into_owned().into()))).collect()
+}
+
 impl Paths {
     pub fn new(home: PathBuf, root: PathBuf) -> Self {
         let state = project_folder(&home, &root);
@@ -112,6 +120,10 @@ impl Paths {
     }
     pub fn sessions(&self) -> PathBuf {
         self.state.join("sessions")
+    }
+    /// What other programs hand the gateway (`tell.rs`).
+    pub fn told(&self) -> PathBuf {
+        self.state.join(TOLD)
     }
     pub fn project_memory(&self) -> PathBuf {
         self.state.join("MEMORY.md")

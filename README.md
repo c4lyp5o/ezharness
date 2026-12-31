@@ -216,7 +216,8 @@ ezharness -c -p "now add a test for it"
 ```
 
 `-c` continues the last session. In `-p` mode you are the one it would ask, so it does the
-work in auto mode and its safety check answers for you. With `--mode ask`, anything that would
+work in auto mode and its safety check answers for you. Admin commands like `sudo` or `docker compose up`
+don't run. With `--mode ask`, anything that would
 need approval is skipped and the model is told why. `--yes` approves everything.
 
 ### Options
@@ -235,7 +236,8 @@ need approval is skipped and the model is told why. `--yes` approves everything.
 | `--no-mouse` | keep native text selection (no wheel scrolling) |
 
 Other commands include `ezharness sessions` (your past sessions), `ezharness jobs`
-([reminders and jobs](docs/messaging-runbook.md#scheduled-jobs)), `ezharness web` ([browser](docs/browser.md)),
+([reminders and jobs](docs/messaging-runbook.md#scheduled-jobs)), `ezharness send` and `ezharness tell`
+([files and tasks from other programs and agents](docs/other-agents.md)), `ezharness web` ([browser](docs/browser.md)),
 `ezharness gateway` ([messaging](#messaging-matrix)), `ezharness plugins`
 ([plugins](docs/plugins.md)), `ezharness memory` ([memory](docs/native-memory.md)),
 and `ezharness voice` ([voice notes and replies](docs/voice.md)).
@@ -276,15 +278,21 @@ a session after restarting ezharness.
 
 | mode | file edits | shell commands |
 |---|---|---|
-| **auto** (default) | run without asking | a [safety check](docs/auto-mode.md) answers instead of you about dangerous commands (`rm -rf`, any `git push`, `curl … \| sh`, …), new sites, and what leaves the sandbox. It goes on until the task is done. In chats other than your private one, these ask you |
+| **auto** (default) | run without asking | a [safety check](docs/auto-mode.md) answers instead of you about dangerous commands (`rm -rf`, any `git push`, `curl … \| sh`, …), new sites, and what leaves the sandbox. `sudo` and changes to services or containers always ask you. It goes on until the task is done. In chats other than your private one, these ask you |
 | **ask** | each one asks, with a diff | commands that may make changes ask unless a session approval applies. Dangerous commands always ask |
-| **plan** | refused, except notes in its scratchpad | read-only commands only; anything else asks. When the plan is ready, you pick: start in auto mode, start in ask mode, or keep planning |
+| **plan** | refused, except notes in its scratchpad | read-only commands only; anything else asks, and admin commands are refused. When the plan is ready, you pick: start in auto mode, start in ask mode, or keep planning |
 
 You can approve once, or decline and tell the agent what to do instead. If a shell command
 offers "always allow", the approval covers later direct calls to the same program for this
 session. To qualify, call the program directly by name. Chains, pipes, redirections, variable
 expansions, command substitutions, environment prefixes, explicit paths, and common shell
 wrappers need a one-time approval whenever the shell asks. "Always" grants never apply in plan mode.
+
+### Check your Linux server
+
+Ask for a health report in the terminal, local browser or verified private Matrix chat.
+You can [approve service and container changes](docs/auto-mode.md#check-your-linux-server)
+once or for the current session.
 
 ### Give the agent full access
 
@@ -477,6 +485,7 @@ the terminal. It shows its progress live, and asks you in the chat before anythi
     sessions/                  chats.json (chat → conversation), conversations from older versions
     jobs.json, reminders.json  scheduled jobs and reminders
     cards/                     the gateway's progress messages
+    told/                      files and tasks from other programs, until the gateway takes them
     path                       which workspace the folder is for
 ```
 
@@ -527,6 +536,7 @@ The docs describe the version they ship with. Coming from an older one? See
 | [docs/auto-mode.md](docs/auto-mode.md) | The three modes, and the safety check that answers for you in auto mode |
 | [docs/messaging.md](docs/messaging.md) | Use ezharness from your phone over encrypted Matrix |
 | [docs/messaging-runbook.md](docs/messaging-runbook.md) | Chat commands, approvals, scheduled jobs, who it listens to |
+| [docs/other-agents.md](docs/other-agents.md) | Let a script, or another agent like Claude Code, send you a file or give your bot a task |
 | [docs/messaging-troubleshooting.md](docs/messaging-troubleshooting.md) | The phone chat doesn't work: what the log says, what to do |
 | [docs/phone.md](docs/phone.md) | Let your agent use the apps on your Android phone |
 | [docs/web-browser.md](docs/web-browser.md) | Let your agent use web pages in a browser of its own |

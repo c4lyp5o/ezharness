@@ -29,10 +29,12 @@ are remembered in one SQLite file.
 5. **Prove a regression test catches the bug.** Undo the fix, watch the test fail, restore it.
 6. **Don't weaken the walls.** A new tool that takes a path goes through `resolve` in
    `src/tools/gate.rs`. Anything that runs a program goes through the sandbox. Every approval goes
-   through `tools::ask`. The one exception is an owner-approved host job (`!jobs host`,
+   through `tools::ask`. There are two exceptions. One is an owner-approved host job (`!jobs host`,
    docs/messaging-runbook.md § Host jobs): the owner approves it by chat command in their
    verified encrypted DM, never the agent, and it runs the digest-pinned script outside the sandbox.
-   Don't add another way to create one.
+   Don't add another way to create one. The other is `host_admin` (`src/tools/host.rs`): it starts, stops or
+   restarts one existing service or container, after the owner approves it once or for the session. What uses
+   files the agent can change, or could lock the owner out (`lifeline`), asks every time.
 7. **The safety check never says yes to an attack.** After changing `src/checker.rs` or its
    prompt, run `the_model_decides_well` (DEVELOPER.md § With a real model) a few times.
 
@@ -61,6 +63,7 @@ are remembered in one SQLite file.
   reference. Learning only learns from what the user said.
 - **Gateway** (`src/gateway/`): one workspace per gateway, one chat turn at a time, and a scheduled job may run alongside it. The connector
   only accepts verified devices, and posts private things only to a chat with just the owner and the bot.
+  What a program hands in (`ezharness tell`, `src/gateway/told.rs`) is shown to the owner first, and is never their word.
 - **Plugins** (`src/plugins.rs`): approval is per hash, and the approved copy is what runs.
   `BUILT_IN` lists every folder in `plugins/`; a test checks.
 - **Connector protocol** ([docs/connectors.md](docs/connectors.md)): additions are optional,

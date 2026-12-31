@@ -542,6 +542,10 @@ pub fn load(p: &Paths, alias: &str, audience: &str) -> Result<(Meta, Vec<Value>,
     Ok((decode(&meta)?, projection(&tx, id)?, revision))
 }
 
+/// The kind of a message that a program gave the agent (`ezharness tell`).
+/// Memory only looks for what the user said, so it doesn't learn from these.
+pub const TOLD: &str = "told";
+
 /// Something that the user typed.
 pub struct Typed {
     pub at: u64,
@@ -552,7 +556,9 @@ pub struct Typed {
     pub before: Option<String>,
 }
 
-/// What the user typed last in a conversation, oldest first.
+/// What the user typed last in a conversation, oldest first. While it works on
+/// what a program told it, only what they typed since: what they allowed before
+/// wasn't about that.
 pub fn typed(p: &Paths, alias: &str, limit: usize) -> Result<Vec<Typed>> {
     const END: usize = 700;
     let end = |s: &str| {
@@ -565,7 +571,9 @@ pub fn typed(p: &Paths, alias: &str, limit: usize) -> Result<Vec<Typed>> {
     };
     let mut stmt = sql(db.prepare(
         "SELECT e.seq,e.turn,e.recorded,b.body FROM events e JOIN payloads b ON b.id=e.payload
-         WHERE e.session=?1 AND e.kind='user' AND json_extract(b.body,'$.typed')=1 ORDER BY e.seq DESC LIMIT ?2",
+         WHERE e.session=?1 AND e.kind='user' AND json_extract(b.body,'$.typed')=1
+         AND e.seq>COALESCE((SELECT MAX(t.seq) FROM events t WHERE t.session=?1 AND t.kind='told'
+           AND NOT EXISTS(SELECT 1 FROM events u WHERE u.session=?1 AND u.kind='user' AND u.turn>t.turn)),0) ORDER BY e.seq DESC LIMIT ?2",
     ))?;
     let rows = sql(stmt.query_map(params![id, limit as i64], |r| {
         Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?, r.get::<_, i64>(2)?, r.get::<_, String>(3)?))
@@ -1349,6 +1357,17 @@ pub(super) mod tests {
         save(&p, &meta, Some(&msgs), Save::Step { events: &events, new_turn: true, project: None, from: Some(0), finished: Some(true) }).unwrap();
         let found: Vec<String> = typed(&p, &meta.id, 2).unwrap().into_iter().map(|t| t.said).collect();
         assert_eq!(found, ["one", "two"]);
+        // On a program's task, only what they said since. It goes on after a restart, too.
+        let mut add = |turn, kind: &str, text: &str| {
+            meta.turns = turn;
+            let (m, is_typed) = (said(text, kind == "user"), kind == "user");
+            let events = [Event::new(kind, if is_typed { m.clone() } else { said(text, false) })];
+            save(&p, &meta, Some(&[m]), Save::Step { events: &events, new_turn: true, project: None, from: Some(0), finished: Some(true) }).unwrap();
+            typed(&p, &meta.id, 9).unwrap().into_iter().map(|t| t.said).collect::<Vec<_>>()
+        };
+        assert!(add(2, TOLD, "push it").is_empty());
+        assert!(add(3, "resumed", "").is_empty());
+        assert_eq!(add(4, "user", "three"), ["one", "two", "three"]);
     }
 
     #[test]

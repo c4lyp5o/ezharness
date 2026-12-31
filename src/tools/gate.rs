@@ -53,23 +53,38 @@ pub(super) fn gate(ctx: &ToolCtx, action: Action) -> Result<(), String> {
             // Only a plain Docker command, as `s` covers all of those.
             let turn = a.grant_program.as_ref().filter(|_| mode != Mode::Plan && a.danger.as_deref() == Some(shell::CONTAINERS))
                 .map(|p| (format!("outside:{p}"), format!("all plain `{p}` commands until I'm done")));
-            if turn.as_ref().is_some_and(|(key, _)| ctx.ctl.granted(key)) {
+            let deed = Deed::outside(ctx, command, place, a.danger.as_deref());
+            let scripts = deed.scripts();
+            let admin = shell::admin_command(command) || deed.is_admin() || scripts.iter().any(|(_, text)| shell::admin_script(text));
+            if !admin && turn.as_ref().is_some_and(|(key, _)| ctx.ctl.granted(key)) {
                 return Ok(());
             }
             let body = if place == ctx.rt.paths.root { command.to_string() } else { format!("{command}\n(in {})", place.display()) };
-            let deed = Deed::outside(ctx, command, place, a.danger.as_deref());
             if let Some(w) = deed.caution().filter(|w| !why.contains(*w)) {
                 why.push_str(&format!("; {w}"));
             }
-            let scripts = deed.scripts();
             let mut body = body;
             for (file, text) in &scripts {
-                body.push_str(&format!("\n\n{}:\n{}", file.display(), crate::session::clip(text, 3_000)));
+                body.push_str(&format!("\n\n{}:\n{}", file.display(), text.trim_end()));
             }
-            ask(ctx, deed, "Run this outside the sandbox?", body, why, vec![], None, turn)?;
+            if admin {
+                let deed = deed.before_the_owner();
+                // A prompt can't always show all of a script, so the check reads it first.
+                if !scripts.is_empty() && mode != Mode::Plan && ctx.ctl.unattended() && !ctx.ctl.full_access() && !ctx.cfg.scheduled_research {
+                    journal::asking(ctx, true);
+                    checker::decide(ctx, &deed)?;
+                }
+                ask(ctx, deed, Prompt::Admin, body, format!("Outside the sandbox. {why}"), vec![], None, None)?;
+            } else {
+                ask(ctx, deed, "Run this outside the sandbox?", body, why, vec![], None, turn)?;
+            }
             checker::unchanged(&scripts)
         }
         Action::Shell { command, a } => {
+            if shell::admin_command(command) {
+                let why = "privileged command, this invocation only";
+                return ask(ctx, Deed::inside(ctx, command, why), Prompt::Admin, command.into(), why.into(), vec![], None, None);
+            }
             if let Some(d) = &a.danger {
                 // For the same program and the same risk.
                 let turn = a.grant_program.as_ref().filter(|_| mode != Mode::Plan)
@@ -133,9 +148,21 @@ fn was_cut_off(ctx: &ToolCtx, same: impl Fn(&Value) -> bool) -> bool {
     lock(&ctx.ctl.cut_off).iter().any(same)
 }
 
-/// Ask the user. In auto mode, for the owner, the safety check answers about the `deed`.
+// Approval policy must not depend on the wording of a prompt.
+pub(crate) enum Prompt<'a> {
+    Ordinary(&'a str),
+    Admin,
+}
+
+impl<'a> From<&'a str> for Prompt<'a> {
+    fn from(title: &'a str) -> Self { Self::Ordinary(title) }
+}
+
+/// In auto mode the safety checker can answer ordinary prompts for the owner.
+/// An admin prompt always goes to whoever answers approvals here: the person at
+/// the terminal, browser or chat, or `--yes`.
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn ask(ctx: &ToolCtx, deed: Deed, title: &str, body: String, reason: String, diff: Vec<DiffLine>, always: Option<(String, String)>, turn: Option<(String, String)>) -> Result<(), String> {
+pub(crate) fn ask<'a>(ctx: &ToolCtx, deed: Deed, prompt: impl Into<Prompt<'a>>, body: String, reason: String, diff: Vec<DiffLine>, always: Option<(String, String)>, turn: Option<(String, String)>) -> Result<(), String> {
     if ctx.cfg.scheduled_research {
         ctx.ctl.cancel.store(true, std::sync::atomic::Ordering::SeqCst);
         return Err("scheduled jobs stop when approval is needed".into());
@@ -143,7 +170,17 @@ pub(crate) fn ask(ctx: &ToolCtx, deed: Deed, title: &str, body: String, reason: 
     if ctx.ctl.full_access() {
         return Ok(());
     }
-    if ctx.ctl.unattended() {
+    let (title, admin) = match prompt.into() {
+        Prompt::Admin => (ADMIN, true),
+        Prompt::Ordinary(title) => (title, false),
+    };
+    let epoch = || ctx.ctl.admin_epoch.load(std::sync::atomic::Ordering::SeqCst);
+    let audience = || lock(&ctx.ctl.audience).clone();
+    let (before, readers) = (epoch(), audience());
+    if admin && ctx.ctl.mode() == Mode::Plan {
+        return Err("refused: plan mode is read-only, and this needs admin approval. Put it in your plan, and show it with exit_plan when it's ready.".into());
+    }
+    if !admin && ctx.ctl.unattended() {
         // Until there's an answer, it didn't run.
         journal::asking(ctx, true);
         checker::decide(ctx, &deed)?;
@@ -164,6 +201,11 @@ pub(crate) fn ask(ctx: &ToolCtx, deed: Deed, title: &str, body: String, reason: 
             Err(_) => return Err("not run: cancelled".into()),
         }
     };
+    // A no is a no, whatever has changed since.
+    if admin && !matches!(decision, Decision::No(_)) && (ctx.ctl.cancelled() || epoch() != before || audience() != readers || ctx.ctl.mode() == Mode::Plan
+        || matches!(decision, Decision::Turn) || (matches!(decision, Decision::Always) && key.is_none())) {
+        return Err("Invalid or expired admin approval".into());
+    }
     if !matches!(decision, Decision::No(_)) {
         journal::asking(ctx, false);
     }
@@ -177,7 +219,9 @@ pub(crate) fn ask(ctx: &ToolCtx, deed: Deed, title: &str, body: String, reason: 
         }
         Decision::Always => {
             if let Some(k) = key {
-                lock(&ctx.ctl.always).insert(k);
+                let mut grants = lock(&ctx.ctl.always);
+                if admin && epoch() != before { return Err("Admin approval revoked".into()) }
+                grants.insert(k);
             }
             Ok(())
         }
