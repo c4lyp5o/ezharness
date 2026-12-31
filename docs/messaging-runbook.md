@@ -273,6 +273,66 @@ went well and printed nothing.
 - **Downgrading.** An ezharness older than 1.1 can't read a job store that holds interval or host jobs, so no job
   runs there. [Cancel them before you roll back](upgrading.md#go-back-to-10).
 
+### Get an alert when a check fails
+
+Use a verified encrypted direct chat and a Linux gateway with Python 3. Choose a directory
+outside the agent's writable folders, such as `/home/you/checks`. Replace `/home/you` with
+your home directory. Each job runs with your account's permissions outside the sandbox.
+Only print what you want sent to Matrix. Host job output bypasses the diagnostic log filter.
+
+1. Save one of the scripts below in that directory. Review it before scheduling it.
+2. Send the matching `!jobs host` command in your direct chat. This approves and schedules the script.
+3. Send `!jobs` to find the job number. If it is 3, send `!jobs run 3` to check it now.
+   A manual run reports success even when the script prints nothing.
+4. Check `!jobs history 3` after the next scheduled run. A quiet success shows as `sent`.
+   Each failed run sends an alert. Send `!jobs pause 3` to stop repeated alerts.
+
+If you edit a script, cancel the old job with `!jobs cancel 3` and schedule it again.
+
+#### Check free disk space
+
+Save this as `disk.py`. It alerts you when less than 10% of the root filesystem is free.
+
+```python
+import shutil
+
+disk = shutil.disk_usage("/")
+if disk.free * 10 < disk.total:
+    raise SystemExit(f"Low space on / ({disk.free / 2**30:.1f} GiB free)")
+```
+
+Send this to check every 30 minutes.
+
+```text
+!jobs host every 30m /usr/bin/python3 /home/you/checks/disk.py
+```
+
+#### Check a local web service
+
+Save this as `health.py`. Set the port and path to a read-only health endpoint.
+This check expects HTTP 200. It ignores response bodies and treats redirects as failures.
+
+```python
+import http.client
+
+client = http.client.HTTPConnection("127.0.0.1", 8080, timeout=5)
+try:
+    client.request("GET", "/health")
+    status = client.getresponse().status
+except (OSError, http.client.HTTPException):
+    raise SystemExit("Local health check failed or timed out")
+finally:
+    client.close()
+if status != 200:
+    raise SystemExit(f"Local health check returned HTTP {status}")
+```
+
+Send this to check every five minutes.
+
+```text
+!jobs host every 5m /usr/bin/python3 /home/you/checks/health.py
+```
+
 ## Update or roll back the gateway
 
 1. Build and check the new pair in a [staging directory](install.md#try-a-build-on-the-side).
@@ -358,7 +418,7 @@ through.
 | `!help` | list the commands |
 | `!stop` | interrupt the current task right away (also `!cancel`). A reply that the model was working on may still cost tokens |
 | `!retry` | try your last message again, after an error or `!stop`, or for a better answer. Words after it are added: `!retry keep it short`. What was already done stays done. After `!new` or a restart, send the message again instead |
-| `!status` | workspace, sandbox, model and effort, the [ezllm gateway](environment.md#on-an-ezllm-gateway) if there is one, mode, whether full access is on, session, context use (live during a task) and when it gets summarized, queue, and what it's doing now |
+| `!status` | workspace, sandbox, model and effort, the [ezllm gateway](environment.md#on-an-ezllm-gateway) if there is one, mode, whether full access is on, session, estimated context use (live during a task) and the token threshold for automatic compaction, queue, and what it's doing now |
 | `!cost` | what the session used: tokens, the share from the cache, each model if there is more than one, and tool output it still holds. On ezllm, also the price |
 | `!new` | start a fresh session in this room (also `!reset` and `/new`). It shows the model and effort, the context window, voice replies, the next job and reminders, and the version |
 | `!mode auto`, `!mode ask`, `!mode plan` | switch [mode](auto-mode.md#modes) |

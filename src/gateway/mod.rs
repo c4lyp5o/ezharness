@@ -1315,7 +1315,7 @@ impl Gateway {
                 let soul = self.rt.soul().name;
                 let live = c.view.as_ref().filter(|_| busy_here).map_or(0, |v| v.prompt);
                 let est = (crate::llm::context::estimate_tokens(&c.conv.msgs) as u64).max(live);
-                let total = crate::llm::ezllm::context(&c.conv.cfg) as u64;
+                let limits = crate::llm::Limits::of(&c.conv.cfg);
                 let mode = c.conv.ctl.mode();
                 let now = if let Some(v) = c.view.as_ref().filter(|_| busy_here) { render::now_doing(&v.steps, v.started.elapsed(), &v.live(c.waiting.is_some())) } else if busy_here { "working on your request".to_string() } else if self.voice.working_in(chat) { "transcribing a voice note".into() } else if busy_elsewhere { "busy in another room".into() } else { "idle".into() };
                 let now = if self.scheduler.busy() { format!("{now} · a scheduled job is running") } else { now };
@@ -1333,7 +1333,7 @@ impl Gateway {
                     format!("🧠 Model: {} · effort **{}**", render::code(&c.conv.cfg.model), crate::llm::effort_label(&c.conv.cfg).unwrap_or_else(|| "the model's own".into())),
                 ];
                 lines.extend(crate::llm::ezllm::label(&c.conv.cfg).map(|l| format!("🔀 Gateway: {}", render::escape(&l))));
-                lines.push(format!("📏 Context: {} **{}%** · ~{} of {} tokens · summarizes at {}%", render::bar(est, total), (est * 100).checked_div(total).unwrap_or(0), render::grouped(est), render::grouped(total), c.conv.cfg.compact_at));
+                lines.push(render::context(limits, Some(est)));
                 lines.extend(c.conv.meta.usage_line().map(|u| format!("🧮 Tokens: {u}")));
                 lines.extend([
                     String::new(),
@@ -1348,7 +1348,7 @@ impl Gateway {
                     log(format!("{chat}: {e}"));
                 }
                 let model = format!("🧠 Model: {} · effort {}", render::code(&c.conv.cfg.model), c.conv.cfg.reasoning_effort.as_deref().unwrap_or("the model's own"));
-                let context = format!("📏 Context: {} · summarizes at {}%", crate::llm::usage::context_label(crate::llm::ezllm::context(&c.conv.cfg)).to_uppercase(), c.conv.cfg.compact_at);
+                let context = render::context(crate::llm::Limits::of(&c.conv.cfg), None);
                 self.remember_session(chat);
                 let mut lines = vec![
                     "🆕 **New session**".to_string(),
@@ -1925,7 +1925,7 @@ done
         gw.command(&dest.chat, "new", "");
         until(&mut gw, &|_| got().contains("New session"));
         let new = got().lines().rev().find(|l| l.contains("New session")).unwrap().to_string();
-        for part in ["🧠 Model: `test` · effort xhigh", "📏 Context: ", "summarizes at ", "🗣️ Voice replies: not set up", &format!("⏰ Next job: #{news} Find the news of the day · "), "20:00", "1 reminder", &format!("📦 ezharness {}", env!("CARGO_PKG_VERSION"))] {
+        for part in ["🧠 Model: `test` · effort xhigh", "📏 Context: ", "compacts near ", "🗣️ Voice replies: not set up", &format!("⏰ Next job: #{news} Find the news of the day · "), "20:00", "1 reminder", &format!("📦 ezharness {}", env!("CARGO_PKG_VERSION"))] {
             assert!(new.contains(part), "{part}: {new}");
         }
         gw.job_command(&dest.chat, &dest.owner, true, &format!("cancel {news}"));
@@ -1981,7 +1981,11 @@ done
                 std::thread::sleep(Duration::from_millis(50));
             }
         };
+        let cfg = &mut gw.chats.get_mut("room").unwrap().conv.cfg;
+        cfg.context = 200_000;
+        cfg.compact_at = 90;
         let plain = status(&mut gw, 1);
+        assert!(plain.contains("compacts near 175,000 tokens") && !plain.contains("summarizes at 90%"), "{plain}");
         assert!(plain.contains("Now:") && !plain.contains("ezllm"), "{plain}");
         gw.chats.get_mut("room").unwrap().conv.cfg = crate::llm::ezllm::learned("gateway-status", "medium");
         let got = status(&mut gw, 2);
@@ -2168,7 +2172,7 @@ done
         assert!(got[card..status].contains("make probe") && !got[card..].contains(r#""type":"edit""#), "{got}");
         let status = &got[at("Now:")..];
         let cfg = &gw.chats["room"].conv.cfg;
-        let context = format!("Context: {} **{}%** · ~150,000 of {} tokens · summarizes at {}%", render::bar(150_000, cfg.context as u64), 150_000 * 100 / cfg.context, render::grouped(cfg.context as u64), cfg.compact_at);
+        let context = format!("Context: {} **{}%** · ~150,000 of {} tokens · compacts near {} tokens", render::bar(150_000, cfg.context as u64), 150_000 * 100 / cfg.context, render::grouped(cfg.context as u64), render::grouped(crate::llm::Limits::of(cfg).compact_tokens as u64));
         assert!(got.contains(&context), "{context}: {got}");
         assert!(got.contains("Access: sandboxed · approved for this session: `cargo` commands"), "{got}");
         assert!(got.contains("Access: sandboxed"), "status says whether full access is on: {got}");

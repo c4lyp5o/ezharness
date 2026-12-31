@@ -5,6 +5,9 @@ and versions follow [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+- Matrix `!status` and `!new` now show the effective token threshold for compaction, including space reserved for replies.
+- Added silent disk and HTTP check examples to the messaging runbook.
+
 - Filter credential patterns, encoded values and multiline keys from Linux log excerpts. Keep only diagnostic fields from structured logs.
 
 - Check Linux host health in normal access. Approve service and container controls once or for the session, even in Auto mode.

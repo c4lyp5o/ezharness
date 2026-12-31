@@ -603,7 +603,7 @@ pub const COMMANDS: &[(&str, &str)] = &[
     ("stop", "interrupt what I'm doing"),
     ("retry", "try your last message again. You can add words: `!retry keep it short`"),
     ("cost", "what this session used, and what it cost"),
-    ("status", "what I'm doing now, the mode, the model and the context"),
+    ("status", "current task, mode, model, context tokens and when I compact"),
     ("new", "start a fresh session in this room"),
     ("mode", "show or switch the mode: auto, ask or plan"),
     ("permissions", "admin approvals and full access in your verified private chat: `!permissions full`, or `off`. `!yolo` turns it on right away"),
@@ -717,6 +717,15 @@ pub fn model(name: &str, new: bool, busy: bool, listed: &[String]) -> String {
     }
     all.extend([String::new(), "Switch with `!model NAME`.".into()]);
     lines(&all)
+}
+
+pub fn context(limits: crate::llm::Limits, used: Option<u64>) -> String {
+    let total = limits.context as u64;
+    let window = match used {
+        Some(n) => format!("{} **{}%** · ~{} of {} tokens", bar(n, total), n.saturating_mul(100) / total, grouped(n), grouped(total)),
+        None => format!("{} tokens", grouped(total)),
+    };
+    format!("📏 Context: {window} · compacts near {} tokens", grouped(limits.compact_tokens as u64))
 }
 
 /// `1234567` as `1,234,567`.

@@ -204,6 +204,10 @@ Send `!status` again from the direct chat. You should receive the bot's status.
 ## Later
 
 - **Let it remember what you did in the terminal:** [link your account](native-memory.md#use-it-on-your-phone).
+- Send `!status` to see how much context this chat uses and when older messages may be
+  summarized. The threshold leaves room for replies. Use `!cost` for cumulative usage.
+- [Set up a silent disk or HTTP check](messaging-runbook.md#get-an-alert-when-a-check-fails)
+  to hear about failures without a message on every successful run.
 - **Get reminders:** ask in your own words, like "remind me to call the dentist tomorrow at 9".
   [More about reminders](messaging-runbook.md#reminders)
 - **Schedule a daily digest:** enable [web search](search.md), then send
