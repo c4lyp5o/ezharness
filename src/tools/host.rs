@@ -373,13 +373,42 @@ fn reaches(texts: &[String], folders: &[PathBuf], around: bool) -> bool {
     })
 }
 
+/// What makes a computer reachable, by service name.
+const REACH: &[&str] = &[
+    "ssh", "sshd", "openssh", "dropbear", "docker", "containerd", "podman", "dbus", "logind", "network", "networkd", "networking",
+    "networkmanager", "resolved", "dhcpcd", "wpa_supplicant", "iwd", "netplan", "nftables", "iptables", "ufw", "firewalld",
+];
+/// The same, for what also runs in a container: proxies, tunnels and chat servers.
+const FRONT: &[&str] = &[
+    "traefik", "caddy", "haproxy", "cloudflared", "tailscale", "tailscaled", "wg", "wireguard", "openvpn", "zerotier", "synapse",
+    "dendrite", "conduit", "conduwuit", "continuwuity", "tuwunel",
+];
+
+/// Can the owner lose the way in, or the chat they'd put it right from?
+/// `image`: a container's, as its name can be anything.
+fn lifeline(name: &str, image: Option<&str>) -> bool {
+    let has = |text: &str, list: &[&str]| {
+        text.to_ascii_lowercase().split(['-', '.', '@', ':']).any(|w| list.contains(&w))
+    };
+    match image {
+        Some(image) => {
+            let image = image.split('@').next().unwrap_or_default().rsplit('/').next().unwrap_or_default();
+            has(name, FRONT) || has(image.split(':').next().unwrap_or_default(), FRONT)
+        }
+        // `user@1000.service` runs all of an account's services, ezharness too.
+        None => has(name, REACH) || has(name, FRONT) || name.starts_with("user@"),
+    }
+}
+
 /// `own_code`: it runs something that the agent can change, so a yes for the
 /// session would let the agent run what it likes outside the sandbox.
-fn authorize(ctx: &ToolCtx, body: String, own_code: bool) -> ResultOf<()> {
+/// `lifeline`: it can lock the owner out. Both ask every time.
+fn authorize(ctx: &ToolCtx, body: String, own_code: bool, lifeline: bool) -> ResultOf<()> {
+    let every_time = own_code || lifeline;
     let uncertain = lock(&ctx.ctl.cut_off)
         .iter()
         .any(|c| c["name"] == "host_admin");
-    if !uncertain && !own_code && ctx.ctl.admin() {
+    if !uncertain && !every_time && ctx.ctl.admin() {
         return Ok(());
     }
     let why = if uncertain {
@@ -387,11 +416,16 @@ fn authorize(ctx: &ToolCtx, body: String, own_code: bool) -> ResultOf<()> {
     } else {
         "This may interrupt service."
     };
-    let why = if own_code {
-        format!("{why} It uses files that I can change, and runs outside the sandbox with its own rights. Check them first. This asks every time.")
-    } else {
-        why.to_string()
-    };
+    let mut why = why.to_string();
+    if lifeline {
+        why.push_str(" You could lose your connection to this computer, or this chat. Have another way in.");
+    }
+    if own_code {
+        why.push_str(" It uses files that I can change, and runs outside the sandbox with its own rights. Check them first.");
+    }
+    if every_time {
+        why.push_str(" This asks every time.");
+    }
     ask(
         ctx,
         Deed::other(ADMIN, &body, Rule::Never(why.clone())),
@@ -399,10 +433,10 @@ fn authorize(ctx: &ToolCtx, body: String, own_code: bool) -> ResultOf<()> {
         body,
         why,
         vec![],
-        (!own_code).then(|| {
+        (!every_time).then(|| {
             (
                 "host_admin".into(),
-                "Allow service and container starts, stops and restarts this session, except those that use files I can change"
+                "Allow service and container starts, stops and restarts this session, except those that could lock you out or use files I can change"
                     .into(),
             )
         }),
@@ -472,7 +506,8 @@ fn operation(ctx: &ToolCtx, name: &str, args: &Value) -> ResultOf<Value> {
         let root = format!("/containers/{id}");
         if admin {
             let about = get(&format!("{root}/json"))?;
-            authorize(ctx, prompt, reaches(&mounts(&about), &writable(ctx), true))?;
+            let front = lifeline(target, Some(about["Config"]["Image"].as_str().unwrap_or_default()));
+            authorize(ctx, prompt, reaches(&mounts(&about), &writable(ctx), true), front)?;
             if container(target)? != id || !allowed() {
                 return Err("Target or approval changed".into());
             }
@@ -530,7 +565,7 @@ fn operation(ctx: &ToolCtx, name: &str, args: &Value) -> ResultOf<Value> {
         // Ask every time when it's not known what it runs.
         let own_code =
             runs(&b, path.as_str()).map_or(true, |r| reaches(&r, &writable(ctx), false));
-        authorize(ctx, prompt, own_code)?;
+        authorize(ctx, prompt, own_code, lifeline(target, None))?;
         if unit(&b, target)? != path || !allowed() {
             return Err("Target or approval changed".into());
         }
@@ -970,6 +1005,29 @@ mod tests {
     }
 
     #[test]
+    fn what_could_lock_the_owner_out_is_known() {
+        for name in [
+            "ssh.service", "sshd.service", "ssh@1.service", "docker.service", "containerd.service", "NetworkManager.service", "networking.service",
+            "systemd-networkd.service", "systemd-resolved.service", "systemd-logind.service", "ufw.service", "wg-quick@wg0.service",
+            "tailscaled.service", "traefik.service", "wpa_supplicant.service", "matrix-synapse.service", "user@1000.service",
+        ] {
+            assert!(lifeline(name, None), "{name}");
+        }
+        for name in ["my-app.service", "nginx.service", "cron.service", "user-sync.service", "sshfs-backup.service", "dockerize.service"] {
+            assert!(!lifeline(name, None), "{name}");
+        }
+        for (name, image) in [
+            ("traefik", ""), ("proxy", "traefik:latest"), ("proxy", "docker.io/library/traefik:v3@sha256:00"), ("edge", "localhost:5000/caddy"),
+            ("wg-easy", "ghcr.io/wg-easy/wg-easy:15"), ("continuwuity-homeserver-1", "x"), ("chat", "matrixdotorg/synapse"),
+        ] {
+            assert!(lifeline(name, Some(image)), "{name} {image}");
+        }
+        for (name, image) in [("whoami", "traefik/whoami:latest"), ("mailserver", "mailserver/docker-mailserver:latest"), ("site", "nginx:1.27"), ("site", "acme/site:caddy")] {
+            assert!(!lifeline(name, Some(image)), "{name} {image}");
+        }
+    }
+
+    #[test]
     fn admin_grants_are_scoped() {
         use std::sync::atomic::Ordering;
         let (rt, mut ctl, base) = super::super::tests::test_rt("host-gate");
@@ -992,6 +1050,7 @@ mod tests {
                 Decision::Yes,
                 Decision::Always,
                 Decision::Yes,
+                Decision::Yes,
                 Decision::No(None),
                 Decision::No(None),
             ] {
@@ -999,20 +1058,23 @@ mod tests {
                     if let Ev::Ask(a) = rx.recv_timeout(TIME).unwrap() {
                         assert_eq!(a.title, ADMIN);
                         assert!(a.turn.is_none());
-                        assert_eq!(a.always.is_none(), a.body.contains("mine") || a.body.contains("sudo"), "{}", a.body);
+                        assert_eq!(a.always.is_none(), ["mine", "ssh", "sudo"].iter().any(|w| a.body.contains(w)), "{}", a.body);
+                        assert_eq!(a.reason.contains("lose your connection"), a.body.contains("ssh"), "{}", a.reason);
                         a.reply.send(choice).unwrap();
                         break;
                     }
                 }
             }
         });
-        authorize(&ctx, "Start user example.service".into(), false).unwrap();
+        authorize(&ctx, "Start user example.service".into(), false, false).unwrap();
         assert!(!ctl.admin());
-        authorize(&ctx, "Stop docker example".into(), false).unwrap();
+        authorize(&ctx, "Stop docker example".into(), false, false).unwrap();
         assert!(ctl.admin());
-        authorize(&ctx, "Restart system another.service".into(), false).unwrap();
+        authorize(&ctx, "Restart system another.service".into(), false, false).unwrap();
         // Not for what the agent can change: that asks again, only for once.
-        authorize(&ctx, "Restart user mine.service".into(), true).unwrap();
+        authorize(&ctx, "Restart user mine.service".into(), true, false).unwrap();
+        // Nor for what can lock the owner out.
+        authorize(&ctx, "Restart system ssh.service".into(), false, true).unwrap();
         assert!(ctl.permissions_now().contains("restarts"));
         let cmd = "sudo -n true";
         let a = shell::assess(cmd);
@@ -1028,7 +1090,7 @@ mod tests {
         );
         ctl.permissions("off", "/permissions");
         assert!(!ctl.admin());
-        assert!(authorize(&ctx, "again".into(), false).is_err());
+        assert!(authorize(&ctx, "again".into(), false, false).is_err());
         respond.join().unwrap();
         assert!(!host_enabled(&ctl, false, 0) && !host_enabled(&ctl, true, 1));
         lock(&ctl.always).insert("host_admin".into());
@@ -1046,7 +1108,7 @@ mod tests {
         );
         ctl.set_full(false);
         ctl.set_mode(Mode::Plan);
-        assert!(authorize(&ctx, "start".into(), false).is_err());
+        assert!(authorize(&ctx, "start".into(), false, false).is_err());
         lock(&ctl.always).insert("host_admin".into());
         assert!(
             operation(&ctx, "host_admin", &json!({}))

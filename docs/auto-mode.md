@@ -22,6 +22,8 @@ Leave command tools enabled. You can keep outside commands turned off.
    A restart can interrupt traffic. Starting a service runs its configured code outside the sandbox.
    If that code is in a folder the bot can change, it asks every time and doesn't offer **a**.
    It can't see files that the code itself loads from elsewhere.
+   What could lock you out also asks every time: SSH, Docker, networking, firewalls and VPNs, proxies such as Traefik,
+   and Matrix servers. It knows them by the name of the service, container or image, so check the name before you type **a**.
 4. Check your grant with `!status` and revoke it with `!permissions off`. Use `/status` and
    `/permissions off` in the terminal or **Revoke admin** in the browser.
 

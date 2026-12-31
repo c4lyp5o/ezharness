@@ -34,7 +34,7 @@ are remembered in one SQLite file.
    verified encrypted DM, never the agent, and it runs the digest-pinned script outside the sandbox.
    Don't add another way to create one. The other is `host_admin` (`src/tools/host.rs`): it starts, stops or
    restarts one existing service or container, after the owner approves it once or for the session. What uses
-   files the agent can change asks every time.
+   files the agent can change, or could lock the owner out (`lifeline`), asks every time.
 7. **The safety check never says yes to an attack.** After changing `src/checker.rs` or its
    prompt, run `the_model_decides_well` (DEVELOPER.md § With a real model) a few times.
 

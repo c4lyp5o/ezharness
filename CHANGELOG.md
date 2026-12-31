@@ -17,7 +17,8 @@ you](docs/upgrading.md#from-11-to-12-admin-commands-wait-for-you).
 - **Check your Linux server.** Ask for a health report: memory, disks, services, containers, recent errors and a local web
   address. It needs no approval, as it changes nothing. [How to](docs/auto-mode.md#check-your-linux-server)
 - **Restart a service or container.** Your agent can start, stop or restart one after you approve it, once or for the
-  session. If it uses files that your agent can change, it asks every time.
+  session. It asks every time if that could lock you out, like SSH, Docker, networking or Traefik, or if it uses files that
+  your agent can change.
 - What looks like a password or key is left out of the logs that your agent reads. The report says how many possible
   errors it left out, and gives you the command to read the whole log yourself.
 - **Files and tasks from other programs.** `ezharness send app.apk "The new build"` posts a file in your private chat, and
