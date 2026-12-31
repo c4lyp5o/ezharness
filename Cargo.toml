@@ -1,6 +1,6 @@
 [package]
 name = "ezharness"
-version = "1.1.0"
+version = "1.2.0"
 edition = "2024"
 license = "MIT"
 description = "A terminal agent harness with a soul: persistent memory, skills, sessions, and a folder jail."

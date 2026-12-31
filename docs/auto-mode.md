@@ -54,7 +54,7 @@ doesn't reach your model.
 - **On the phone:** your [linked private chat](native-memory.md#use-it-on-your-phone) starts in auto mode.
   `!mode auto`, `!mode ask` or `!mode plan` switch a chat until the next restart. In other chats, auto mode
   asks you in the chat instead of the check, since the check can't tell which words there are yours.
-- **`ezharness -p`:** in auto mode, the check answers too. With `--yes`, you've said yes to everything up front.
+- **`ezharness -p`:** in auto mode, the check answers too, but [admin commands](#check-your-linux-server) don't run. With `--yes`, you've said yes to everything up front.
 
 Let it use your projects too, with [`EZHARNESS_SANDBOX`](environment.md#folders-sites-and-docker).
 
@@ -66,8 +66,9 @@ Let it use your projects too, with [`EZHARNESS_SANDBOX`](environment.md#folders-
   a choice between real options. First it does everything that doesn't depend on the answer. Then it asks
   everything at once, with its recommendation, and waits. Your answer can come hours later.
 - **It works in the sandbox** whenever it can: edits, builds, tests and commits.
-- **A safety check answers instead of you** when something has to leave the sandbox, like a push or
-  Docker, when a command wants a new site, or when a command can do damage. That takes a few seconds.
+- **A safety check answers instead of you** when something has to leave the sandbox, like a push,
+  when a command wants a new site, or when a command can do damage. That takes a few seconds.
+- **Admin commands wait for you:** `sudo`, and what changes services or containers, like `docker compose up`.
 - **After a no, it does the rest** and doesn't get it done another way. The answer ends with what it left
   for you, and asks which of those to do.
 - **It goes on until it's done.** There's no step limit and no time limit: `!stop`, or Esc in the terminal, stops it.

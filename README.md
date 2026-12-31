@@ -216,7 +216,8 @@ ezharness -c -p "now add a test for it"
 ```
 
 `-c` continues the last session. In `-p` mode you are the one it would ask, so it does the
-work in auto mode and its safety check answers for you. With `--mode ask`, anything that would
+work in auto mode and its safety check answers for you. Admin commands like `sudo` or `docker compose up`
+don't run. With `--mode ask`, anything that would
 need approval is skipped and the model is told why. `--yes` approves everything.
 
 ### Options
@@ -276,9 +277,9 @@ a session after restarting ezharness.
 
 | mode | file edits | shell commands |
 |---|---|---|
-| **auto** (default) | run without asking | a [safety check](docs/auto-mode.md) answers instead of you about dangerous commands (`rm -rf`, any `git push`, `curl … \| sh`, …), new sites, and what leaves the sandbox. It goes on until the task is done. In chats other than your private one, these ask you |
+| **auto** (default) | run without asking | a [safety check](docs/auto-mode.md) answers instead of you about dangerous commands (`rm -rf`, any `git push`, `curl … \| sh`, …), new sites, and what leaves the sandbox. `sudo` and changes to services or containers always ask you. It goes on until the task is done. In chats other than your private one, these ask you |
 | **ask** | each one asks, with a diff | commands that may make changes ask unless a session approval applies. Dangerous commands always ask |
-| **plan** | refused, except notes in its scratchpad | read-only commands only; anything else asks. When the plan is ready, you pick: start in auto mode, start in ask mode, or keep planning |
+| **plan** | refused, except notes in its scratchpad | read-only commands only; anything else asks, and admin commands are refused. When the plan is ready, you pick: start in auto mode, start in ask mode, or keep planning |
 
 You can approve once, or decline and tell the agent what to do instead. If a shell command
 offers "always allow", the approval covers later direct calls to the same program for this

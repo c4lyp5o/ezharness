@@ -51,7 +51,8 @@ Since the bridge faces the internet, it runs in its own bubblewrap sandbox:
 
   A ❌ reaction also declines. See [reactions](#reactions-and-approvals) for why a ✅
   doesn't approve.
-  In your private chat, in auto mode, a [safety check](auto-mode.md) answers instead, so nothing waits for you.
+  In your private chat, in auto mode, a [safety check](auto-mode.md) answers instead. Only admin commands
+  wait for you, like `sudo` or `docker compose up`: type **y** or **n**.
 - **Questions** from the agent arrive with numbered options. Reply with a number, an
   option's text, or your own answer.
 - **Messages sent while it's busy** reach it at its next step, like typing in the

@@ -3,6 +3,18 @@
 Install the new version the usual way ([update](install.md#update)), then do what applies to you
 below. Each section names the version it's about.
 
+## From 1.1 to 1.2: admin commands wait for you
+
+`sudo` and commands that change services or containers, such as `systemctl restart` and `docker compose up`, now ask you
+each time. Before, the safety check could answer in auto mode.
+
+- **In chat or the terminal:** answer **y** or **n** when it asks. The task waits until you do.
+- **With `ezharness -p`:** add `--yes` if your script needs such a command. `--yes` approves everything else too.
+- **To restart the same services often:** ask for the restart in plain words, and answer **a** to allow it for the session.
+  [How it works](auto-mode.md#check-your-linux-server)
+
+Your settings, chats and jobs stay as they are.
+
 ## From 1.0 to 1.1: smaller backups
 
 Backups now have your chats, memory, settings, plugins and skills. They no longer have the files in your workspace,

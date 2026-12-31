@@ -178,6 +178,7 @@ Only the maintainers see it. Say what an attacker can do, and how to reproduce i
 | `src/llm.rs`, `src/llm/` | the agent loop: streaming, retries, context, budget and usage |
 | `src/tools.rs` | the tools |
 | `src/tools/gate.rs` | the walls: the approval gate, `ask`, and `resolve` for paths |
+| `src/tools/host.rs`, `src/tools/host/filter.rs` | checking and restarting services and containers, and what's left out of their logs |
 | `src/checker.rs` | the safety check of auto mode |
 | `src/prompt.rs` | the system prompt |
 | `src/conv.rs` | one conversation's lifecycle, shared by the TUI, `-p` and the gateway |

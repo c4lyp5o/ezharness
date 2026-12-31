@@ -5,15 +5,30 @@ and versions follow [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
-- Matrix `!status` and `!new` now show the effective token threshold for compaction, including space reserved for replies.
-- Added silent disk and HTTP check examples to the messaging runbook.
+## [1.2.0] - 2026-12-31
 
-- Filter credential patterns, encoded values and multiline keys from Linux log excerpts. Keep only diagnostic fields from structured logs.
+Your agent can check the Linux computer it runs on, and restart a service or container when you say yes. `sudo` and
+commands that change services or containers now wait for you, also in auto mode: [what changes for
+you](docs/upgrading.md#from-11-to-12-admin-commands-wait-for-you).
 
-- Check Linux host health in normal access. Approve service and container controls once or for the session, even in Auto mode.
-- A log report says how many possible errors it held back, with a command to read the whole log yourself.
-- `sudo` and commands that change services or containers, such as `docker compose up`, need your approval each time,
-  also in auto mode. `ezharness -p` runs them only with `--yes`.
+### Added
+
+- **Check your Linux server.** Ask for a health report: memory, disks, services, containers, recent errors and a local web
+  address. It needs no approval, as it changes nothing. [How to](docs/auto-mode.md#check-your-linux-server)
+- **Restart a service or container.** Your agent can start, stop or restart one after you approve it, once or for the
+  session. If it uses files that your agent can change, it asks every time.
+- What looks like a password or key is left out of the logs that your agent reads. The report says how many possible
+  errors it left out, and gives you the command to read the whole log yourself.
+- [Two ready checks for host jobs](docs/messaging-runbook.md#get-an-alert-when-a-check-fails) that write to you only when
+  something is wrong: free disk space, and a local web service.
+
+### Changed
+
+- **Admin commands wait for you.** `sudo`, `systemctl restart`, `docker compose up`, `docker run`, `podman` and the like ask
+  you each time, also in auto mode, where the safety check used to answer. The same goes for a script that names them,
+  after the check has read it. Commands that only look, like `docker ps`, work as before. `ezharness -p` needs `--yes`
+  for them, and plan mode refuses them.
+- `!status` and `!new` show at how many tokens the chat gets summarized, with the room for replies taken into account.
 
 ## [1.1.0] - 2026-12-29
 
